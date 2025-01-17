@@ -20,6 +20,9 @@ In cases where a guard rule is violated, OpenGuard can enforce a range of correc
 The following diagram (Figure 1) illustrates OpenGuard's primary components and workflow, 
 highlighting the integration between user-defined guard rules, rule processing, and enforcement actions.
 
+![OpenGuard Architecture](OpenGuard_Architecture.png)
+*Figure 1: OpenGuard's primary components and workflow.*
+
 
 
 ---
@@ -52,10 +55,5 @@ rules:
 
 ```
 
-## Future Plans
-
-Future development plans include:
-- Advanced Hallucination Detection: Developing new techniques for hallucination detection with more rigorous benchmarking and improved accuracy.
-- Enhanced Privacy Compliance: Strengthening privacy-checking mechanisms to ensure robust data protection.
-- Security Monitoring Enhancements: Implementing advanced security-monitoring methods to detect and prevent malicious activities (e.g., jailbreak, LLM code generation analysis). 
-- Refined Content Filtering: Improving offensive content filtering techniques to provide safer and more respectful interactions.
+## Use cases 
+TBC 
