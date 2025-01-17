@@ -61,6 +61,7 @@ def get_beam_prob_and_perplexity(beams, path):
 def get_beams_paths(beams, tokenizer, max_depth, top_a=5): 
     i = 0
     paths = find_path_from_parent(beams, 0, max_depth)
+    # print(f'max_gen_len:{max_gen_len}')
     beams_text = []
     
     for path in paths:

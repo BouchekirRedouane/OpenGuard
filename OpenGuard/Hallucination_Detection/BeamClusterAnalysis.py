@@ -17,7 +17,9 @@ class BeamsHallucinationAnalysis:
 
 
 
-    def cluster_LLM_answers(self, beams_paths):
+    def cluster_LLM_answers(self, beams_paths, ans_c_th):
+        self.threshold = ans_c_th
+        
         answers = [entry['text'][0].split('A: ')[1] for entry in beams_paths]
         
         # Compute embeddings and similarity matrix

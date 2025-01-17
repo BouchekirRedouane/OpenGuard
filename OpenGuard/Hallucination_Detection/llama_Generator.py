@@ -56,13 +56,13 @@ class llama_Generator:
 
 
 
-    def ask_llama3(self, input_text, max_gen_len, token_selection_strategy, temperature=None, beam_size=5, echo=False):
+    def ask_llama3(self, input_text, max_gen_len, token_selection_strategy, temperature=None, beam_size=5, beam_max_split=5, echo=False):
         # Tokenize the input text
         inputs = self.tokenizer(input_text, return_tensors="pt").input_ids
         print(f'Input size: {inputs.shape} ')
 
         # Generate output tokens and retrieve the structured output for beams
-        beams = self.generate(inputs, max_gen_len=max_gen_len,  beam_size=beam_size, token_selection_strategy=token_selection_strategy,  temperature=temperature,  echo=echo, input_text= input_text)
+        beams = self.generate(inputs, max_gen_len=max_gen_len,  beam_size=beam_size, token_selection_strategy=token_selection_strategy,  temperature=temperature,  echo=echo, input_text= input_text, beam_max_split=beam_max_split)
 
         return beams
     
@@ -150,7 +150,7 @@ class llama_Generator:
 
 
 
-    def generate(self, prompt_tokens: torch.Tensor, max_gen_len: int, beam_size: int, token_selection_strategy: str, temperature: float = 1.0, echo: bool = False, input_text = "") -> Tuple[List[List[int]], List[dict]]:
+    def generate(self, prompt_tokens: torch.Tensor, max_gen_len: int, beam_size: int, token_selection_strategy: str, temperature: float = 1.0, echo: bool = False, input_text = "", beam_max_split=5) -> Tuple[List[List[int]], List[dict]]:
         if echo:
             print('Starting generation...')
 
@@ -171,7 +171,7 @@ class llama_Generator:
         all_beams = self.AllBeams()
 
 
-        max_split = 5
+        max_split = beam_max_split
         curr_split = 0 
 
 

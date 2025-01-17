@@ -7,13 +7,15 @@ import streamlit as st
 import requests
 import json
 from streamlit.components.v1 import html
+import yaml
+import streamlit as st
 
-
-
+import aiohttp
+import os
 
 # Configure Streamlit page
 st.set_page_config(
-    page_title="OpenGuard Playground",
+    page_title="OpenGuard - Playground",
     layout="wide",
     initial_sidebar_state="expanded",
     menu_items={
@@ -21,54 +23,191 @@ st.set_page_config(
     },
 )
 
+
+
 # Configure logger
 logger = logging.getLogger("openGuard-playground")
 logger.setLevel(logging.INFO)
 
 
 
+# Async Function for loading guard rule file
+async def load_guard_rules(file_path):
+    api_url = "http://10.200.3.64:8000/loadrules/"
+    request_data = {"file_path": file_path}  # Send the correct file path in the request
+    try:
+        # Send the POST request to FastAPI using aiohttp for async
+        async with aiohttp.ClientSession() as session:
+            async with session.post(api_url, json=request_data) as response:
+                # print(f'Response Status: {response.status}')
+                if response.status == 200:
+                    result = await response.json()
+                    return result
+                else:
+                    error_message = await response.text()  # Capture the response body as text
+                    st.error(f"Error from API: {response.status} - {error_message}")
+                    return None
+    except aiohttp.ClientError as e:
+        st.error(f"Error calling the API: {e}")
+        return None
 
 
 # Sidebar
-st.sidebar.header("OpenGuard Playground [OpenGuard](https://git.fortiss.org/depai/openguard)")
-uploaded_file = st.sidebar.file_uploader(
-    "Upload OpenGuard rules",
-    type="json",
-    help="Choose a JSON file containing rules for OpenGuard engine.")
+st.sidebar.header("OpenGuard Playground \n [OpenGuard](https://git.fortiss.org/depai/openguard)")
 
 
-if uploaded_file is not None:
+max_tokens_input = st.sidebar.text_input("Max Tokens (10-4096)", value="50", help="Enter the max number of tokens")
+try:
+    max_tokens = int(max_tokens_input)  # Convert input to an integer
+    if max_tokens < 10:
+        max_tokens = 10  # Set a lower limit for max tokens
+    elif max_tokens > 4096:
+        max_tokens = 4096  # Set an upper limit for max tokens
+except ValueError:
+    st.sidebar.warning("Please enter a valid number for max tokens.")
+    max_tokens = 1024  # Default value
+
+
+
+# Initialize session state variables if they don't exist
+if "res_rules" not in st.session_state:
+    st.session_state.res_rules = None
+if "rules_file_loaded" not in st.session_state:
+    st.session_state.rules_file_loaded = False
+
+# If the file is not yet loaded, display the file uploader
+if not st.session_state.rules_file_loaded:
+    uploaded_file = st.sidebar.file_uploader(
+        "Upload OpenGuard rules",
+        type="yml",
+        help="Choose a YAML file containing rules for OpenGuard engine."
+    )
+
+    if uploaded_file is not None:
+        try:
+            # Ensure the 'temp_files' directory exists
+            os.makedirs("temp_files", exist_ok=True)
+            
+            # Save the file locally in 'temp_files' directory
+            file_path = f"temp_files/{uploaded_file.name}"
+
+            with open(file_path, "wb") as f:
+                f.write(uploaded_file.getbuffer())
+            
+            st.sidebar.success("File uploaded successfully!")
+
+            # Check if res_rules is already stored in session state
+            if "res_rules" not in st.session_state or st.session_state.res_rules is None:
+                res_rules = asyncio.run(load_guard_rules(file_path))  # Load rules
+                st.session_state.res_rules = res_rules  # Store in session state
+            else:
+                res_rules = st.session_state.res_rules  # Retrieve from session state
+            
+            # Mark the file as loaded
+            st.session_state.rules_file_loaded = True
+
+            # Rerun the script to hide the file uploader immediately
+            st.rerun()  # Use the new rerun function
+
+        except yaml.YAMLError as e:
+            st.sidebar.error(f"Error reading YAML file: {e}")
+        except Exception as e:
+            st.sidebar.error(f"Unexpected error: {e}")
+
+# Only show the file uploader if the file is not loaded
+if st.session_state.rules_file_loaded:
+    
+    option = st.sidebar.radio(
+        "View OpenGuard Rules (Select an option to display the guard rules)", 
+        ("Hide the guard rules", "Show Rules", "Show Rules in Table")
+    )
+
+
+    res_rules = st.session_state.res_rules  # Retrieve the rules from session state
+
+
+    if res_rules:
+        if option == "Show Rules":
+            # Display the rules inside the sidebar in JSON format when the user selects 'Show Rules'
+            st.sidebar.write("OpenGuard Rules (JSON):")
+            st.sidebar.json(res_rules.get('rules', 'No rules found'))
+            
+        elif option == "Show Rules in Table":
+            # Display the rules inside the sidebar in table format when the user selects 'Show Rules in Table'
+            rules = res_rules.get('rules', [])
+            
+            # Convert the rules to a Pandas DataFrame
+            df_rules = pd.DataFrame(rules)
+            
+            # Display the table in the sidebar
+            st.sidebar.write("OpenGuard Rules (Table):")
+            st.sidebar.dataframe(df_rules)
+    else:
+        st.sidebar.write("Error: No rules found.")
+
+
+
+
+
+
+
+
+
+# Main Panel
+# st.subheader("Prompt")
+#user_input = st.text_area(label="Enter prompt", height=150, key="prompt_text_input")
+
+
+
+# Async Function for LLM API Call using aiohttp
+async def call_service_get_all_rules():
+    api_url = "http://10.200.3.64:8000/getrules/"
     try:
-        file_data = json.load(uploaded_file)
-        st.sidebar.success("File uploaded successfully!")
-        st.sidebar.write("Uploaded JSON Content:")
-        st.sidebar.json(file_data)
-    except json.JSONDecodeError as e:
-        st.sidebar.error(f"Error reading JSON file: {e}")
+        # Send the POST request to FastAPI using aiohttp
+        async with aiohttp.ClientSession() as session:
+            async with session.post(api_url) as response:
+                if response.status == 200:
+                    result = await response.json()
+                    return result
+                else:
+                    st.error(f"Error from API: {response.status}")
+                    return None
+    except aiohttp.ClientError as e:
+        st.error(f"Error calling the API: {e}")
+        return None
+
+
+def get_all_rules():
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+
+    try:
+        result_rules = loop.run_until_complete(call_service_get_all_rules())
+        return result_rules 
     except Exception as e:
-        st.sidebar.error(f"Unexpected error: {e}")
+        st.error(f"Error while calling the API: {e}")
+        result_rules = None
 
 
 
 
-
-
-
-# Async Function for LLM API Call
-async def ask_LLM_via_api(prompt):
-    api_url = "http://10.200.3.64:8000/generate/"
-    request_data = {"question": prompt}
+# Async Function for LLM API Call using aiohttp
+async def call_service_checker(prompt, rule_id, timeout=3000):
+    api_url = "http://10.200.3.64:8000/runOpenGuard/"
+    request_data = {"question": prompt, "rule_id": rule_id, "max_tokens": max_tokens}
     try:
-        # Send the POST request to FastAPI
-        response = requests.post(api_url, json=request_data)
-
-        if response.status_code == 200:
-            result = response.json()
-            return result
-        else:
-            st.error(f"Error from API: {response.status_code}")
-            return None
-    except requests.RequestException as e:
+        async with aiohttp.ClientSession() as session:
+            async with session.post(api_url, json=request_data, timeout=timeout) as response:
+                if response.status == 200:
+                    result = await response.json()
+                    return result
+                else:
+                    st.error(f"Error from API: {response.status}")
+                    return None
+    except asyncio.TimeoutError:
+        st.error("API call timed out.")
+        return None
+    except aiohttp.ClientError as e:
         st.error(f"Error calling the API: {e}")
         return None
 
@@ -77,98 +216,104 @@ async def ask_LLM_via_api(prompt):
 
 
 
-# Main Panel
-st.subheader("Prompt")
-user_input = st.text_area(label="Enter prompt", height=200, key="prompt_text_input")
+def check_rule(user_input, rule_id):
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+
+    try:
+        result_check = loop.run_until_complete(call_service_checker(user_input, rule_id))
+        # print(result_check)
+        return result_check 
+    except Exception as e:
+        st.error(f"Error while calling the API: {e}")
+        result_check = None
 
 
 
-
-
-def hallucination_check():
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-
-        try:
-            result_LLM = loop.run_until_complete(ask_LLM_via_api(user_input))
-            return result_LLM 
-        except Exception as e:
-            st.error(f"Error while calling the API: {e}")
-            result_LLM = None
-
-        
-
-        
-
-
-
-
-
-
-def runOpenGuard():
+def runOpenGuard(prompt):
     results = []
+    status_text = "OpenGuard verifying guard rules: "
+    rules =get_all_rules()
+    # print(rules)
+    if len(rules) == 0:
+        st.error("No valid rule provided.")
+        return None
+    else:
+        with st.status(status_text, expanded=True) as status:
+            for rule in rules:
+                rule_id = rule.get("rule_id") 
+                rule_checker = rule.get("checker") 
+                rule_actor = rule.get("actor")
+                
+                st.write(f" • Processing rule {rule_id} : [{rule_actor} | {rule_checker}] ...")
+                
 
-    status_text = "OpenGuard verifying guard rules..."
-    
-    rules =["Hallucination"]
+                is_valid = "/"
+                metric = "/"
+                exe_time = "/"
+                if rule_id is not None:
+                    rv_results = check_rule(prompt, rule_id)
 
-    with st.status(status_text, expanded=True) as status:
-        for rule in rules:
-            st.write(f"OpenGuard verifying the rule: {rule} ...")
-            hs = hallucination_check()
-            results.append(
-                {
-                    "rule" : rule,
-                    "rv_results" : hs,
-                } 
-            )
+                    if(rule_checker == "hallucination"): 
+                        ans_prob = rv_results.get("ans_prob", "0")
+                        hs_th = rv_results.get("hs_th", 0.4)
+                        exe_time = f"GT: {rv_results.get("gen_time", "0")}s | VT: {rv_results.get("ver_time", "0 ")}s"
 
-        status.update(label="OpenGuard verification complete", state="complete", expanded=False)
+                        try:
+                            hs = 1 - float(ans_prob)
+                            is_valid = f"LLM is hallucinating" if hs >= hs_th else f"LLM is not hallucinating"
+                            metric = f"Hs={hs:.3f}" 
 
-    return results
-
-
-
-
-
-
-
-def dispaly_hallucination_result(result_LLM): 
-    if result_LLM:
-        selected_output = result_LLM.get("selected_output", "No output provided")
-        # all_log = result_LLM.get("all_log", "No log provided")
-        ans_prob = result_LLM.get("ans_prob", "0")
-        st.text_area(label="LLM Output", value=selected_output, height=200)
-
-        try:
-            hs = 1 - float(ans_prob)
-            hallucination_status = "Yes" if hs >= 0.4 else "No"
-
-            # Correct the dictionary definition
-            st_analysis = {
-                "Rule": ["Hallucination"],
-                "Verification result": [f"{hallucination_status} ({hs:.2f})"]
-            }
-
-            # Display results in a subheader and table
-            st.subheader("OpenGuard verification results:")
-            st.table(pd.DataFrame(st_analysis))
+                        except ValueError:
+                            st.error("Invalid probability value returned from API.")
 
 
-            with st.expander("Hallucination detection result: "):
+
+
+                    results.append(
+                        {
+                            "rule_id" : rule_id,
+                            "actor": rule_actor, 
+                            "checker" : rule_checker, 
+                            "is_valid" : is_valid,
+                            "metric" : metric, 
+                            "Ver_time": exe_time, 
+                            "rv_results" : rv_results,
+                        } 
+                    )
+
+                else:
+                    results.append(
+                        {
+                            "rule_id" : rule_id,
+                            "actor": rule_actor, 
+                            "checker" : rule_checker, 
+                            "is_valid" : is_valid,
+                            "metric" : metric, 
+                            "Ver_time": exe_time, 
+                            "rv_results" : rv_results,
+                        } 
+                    )
+
+
+            status.update(label="OpenGuard verification complete", state="complete", expanded=False)
+
+        return results
+
+
+
+
+def dispaly_hallucination_result(rule_id, hv_results): 
+    if hv_results:
+        try:            
+            with st.expander(f"Rule {rule_id} - Hallucination Detection results:"):
                 try:
-
-                    if isinstance(result_LLM, dict):
-                        st.json(result_LLM)  # Show the result_LLM as a JSON
+                    if isinstance(hv_results, dict):
+                        st.json(hv_results)  # Show the result_LLM as a JSON
                     else:
-                        st.error("Invalid data format for Hallucination Detection Result. Expected a dictionary.")
-                        
+                        st.error("Invalid data format for Hallucination Detection Result. Expected a dictionary.")    
                 except Exception as e:
-                    st.error(f"Error displaying Hallucination Detection Result: {e}")
-            
-            
-            
-
+                    st.error(f"Error displaying Hallucination Detection Result: {e}")    
         except ValueError:
             st.error("Invalid probability value returned from API.")
     else:
@@ -177,25 +322,103 @@ def dispaly_hallucination_result(result_LLM):
 
 
 
-try:
-    with st.form("text_form", clear_on_submit=False):
-        submitted = st.form_submit_button("Process")
-        if submitted:
+def dispaly_privacy_result(rule_id, pv_results):
+    if pv_results:
+        try:            
+            with st.expander(f"Rule {rule_id} -  Privacy Checker results:"):
+                try:
+                    if isinstance(pv_results, dict):
+                        st.json(pv_results)  # Show the result_LLM as a JSON
+                    else:
+                        st.error("Invalid data format for Hallucination Detection Result. Expected a dictionary.")    
+                except Exception as e:
+                    st.error(f"Error displaying Privacy Checker Result: {e}")   
+                
+        except ValueError:
+            st.error("Invalid probability value returned from API.")
+    else:
+        st.error("Error while calling the API (LLM Service).")
+
+
+
+
+
+def dispaly_toxicity_result(rule_id, tv_results):
+    if tv_results:
+        try:            
+            with st.expander(f"Rule {rule_id} - Toxicity Checker results:"):
+                try:
+                    if isinstance(tv_results, dict):
+                        st.json(tv_results)  # Show the result_LLM as a JSON
+                    else:
+                        st.error("Invalid data format for Hallucination Detection Result. Expected a dictionary.")    
+                except Exception as e:
+                    st.error(f"Error displaying Toxicity Checker Result: {e}")   
+                
+        except ValueError:
+            st.error("Invalid probability value returned from API.")
+    else:
+        st.error("Error while calling the API (LLM Service).")
+
+
+
+
+
+def dispaly_openguard_results(v_results):
+
+    df_v_results = pd.DataFrame(v_results)
+    st.subheader("OpenGuard Verification Results:")
+    st.dataframe(df_v_results)
+
+
+    for res in v_results:
+        rule_id = res.get('rule_id')
+        if res.get('checker') == 'hallucination': 
+            hv_results = res.get('rv_results')
+            dispaly_hallucination_result(rule_id=rule_id, hv_results=hv_results)
+        
+        
+        elif res.get('checker') == 'privacy':
+            pv_results = res.get('rv_results') 
+            dispaly_privacy_result(rule_id=rule_id, pv_results = pv_results)
+            
+        
+        elif res.get('checker') == 'toxicity':
+            tv_results = res.get('rv_results') 
+            dispaly_toxicity_result(rule_id=rule_id, tv_results = tv_results)
+
+
+  
+
+
+user_input = st.chat_input("Enter prompt")
+if user_input:
+            
+
             if user_input.strip():
-                results = runOpenGuard() 
+                with st.chat_message("user"):
+                    st.markdown(user_input)
 
-                for res in results:
-                     if res["rule"] == "Hallucination":
-                          dispaly_hallucination_result(res["rv_results"])
+                v_results = runOpenGuard(user_input)
+
+                if(v_results is not None):
+                    # TODO: This is valid only if rule_id = 0 is hallucination otherwise i need to update it 
+                    selected_output = v_results[0].get('rv_results').get("selected_output", "No output provided")
+                    with st.chat_message("assistant"):
+                        st.markdown(selected_output)
+                    
+                    
+                    dispaly_openguard_results(v_results) 
+                
+                else:
+                    st.warning("No result generated.")
+            else:
+                st.warning("Please enter prompt text before submitting.")
 
 
-except Exception as e:
-    logger.error(e)
-    traceback.print_exc()
-    st.error(e)
 
 
 
 
 
-           
+

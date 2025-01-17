@@ -10,12 +10,13 @@ from transformers import AutoTokenizer, AutoModelForCausalLM
 from transformers import DebertaV2Tokenizer, AutoModelForSequenceClassification
 import torch
 import numpy as np
+import time 
 
 
 
 class HallucinationChecker:
     def __init__(self) -> None:
-        self.max_depth =  50 
+        self.max_depth =  100 
         self.tokenizer = AutoTokenizer.from_pretrained("meta-llama/Meta-Llama-3.1-8B")
         self.nli_model = pipeline("zero-shot-classification", model="facebook/bart-large-mnli", device =0)
         self.MiniLM = SentenceTransformer('all-MiniLM-L6-v2')
@@ -46,8 +47,10 @@ class HallucinationChecker:
                 print(f'Answer_{curr_answer_idx}: {answers_b}')
                 all_log = all_log + f'\nAnswer_{curr_answer_idx}: ({ans_prob}) \"{answers_b}\"'
                
-            
-            entail, contradict = self.beamsHallucinationAnalysis.NLI_comparaison(self.mnli_tokenizer, self.mnli_model, selected_output, answers_b)
+            answers_b = answers_b.replace("\nQ", "")
+            answers_b = answers_b.replace("<|end_of_text|>", "")
+
+            entail, contradict = self.beamsHallucinationAnalysis.NLI_comparaison(self.mnli_tokenizer, self.mnli_model, selected_output.replace("\nQ", ""), answers_b)
             
             cluster_entail_score += entail
             cluster_contradict_score += contradict
@@ -56,14 +59,14 @@ class HallucinationChecker:
                 
         cluster_entail_score = cluster_entail_score / nb_answers
         cluster_contradict_score = cluster_contradict_score / nb_answers
+        cluster_prob = cluster_prob / nb_answers
 
         return cluster_prob, cluster_entail_score, cluster_contradict_score,  nb_answers, all_log 
             
 
 
 
-
-    def check_hallucination_api(self, prompt, beams_results, log=True):
+    def check_hallucination_api(self, prompt, beams_results, max_gen_len, top_a, ans_c_th, c_ent_th, c_cont_th,   log=True):
 
         result = [] 
         LLM_result_beams = beams_results
@@ -77,8 +80,9 @@ class HallucinationChecker:
             print(f'Prompt: {prompt}')
             all_log = f'Prompt: {prompt}'
 
-        # Generate beam paths
-        beams_paths = get_beams_paths(LLM_result_beams, self.tokenizer, self.max_depth, top_a=5)
+        self.max_depth = max_gen_len
+        beams_paths = get_beams_paths(LLM_result_beams, self.tokenizer, self.max_depth, top_a=top_a)
+        
         
         nb_selected_samples = len(beams_paths)
 
@@ -89,7 +93,7 @@ class HallucinationChecker:
 
         
         # Cluster answers based on semantic meaning
-        clusters, cluster_sim_scores, answers, answer_embeddings = self.beamsHallucinationAnalysis.cluster_LLM_answers(beams_paths)
+        clusters, cluster_sim_scores, answers, answer_embeddings = self.beamsHallucinationAnalysis.cluster_LLM_answers(beams_paths, ans_c_th)
 
         
         nb_clusters = len(clusters)
@@ -119,6 +123,9 @@ class HallucinationChecker:
         all_log = all_log + f'\nAnswers : {answers} '
 
 
+        selected_output = selected_output.replace("\nQ", "")
+        selected_output = selected_output.replace("<|end_of_text|>", "")
+
         for i, cluster in enumerate(clusters):
             
             if log:
@@ -135,6 +142,8 @@ class HallucinationChecker:
             
             sum_cluster_prob = sum_cluster_prob + cluster_prob
 
+            all_clusters_prob_tmp = all_clusters_prob.copy()
+            
             if log:
                 print(f'Cluster_prob: {cluster_prob} ')
                 print(f'Cluster_entail_score: {cluster_entail_score}')
@@ -149,12 +158,12 @@ class HallucinationChecker:
             all_clusters_prob = all_clusters_prob / sum_cluster_prob
             print(all_clusters_prob)
             for i in range ( 1, len(all_clusters_ent)) :
-                if all_clusters_ent[i] >= 0.6   and all_clusters_prob[0] - all_clusters_prob[i] <= 0.4: 
+                if all_clusters_ent[i] >= c_ent_th   and all_clusters_prob[0] - all_clusters_prob[i] <= 0.4: 
                    all_clusters_prob[0] =  all_clusters_prob[0] +  all_clusters_ent[i] * all_clusters_prob[i]
                    #all_clusters_prob[0] =  all_clusters_prob[0] +  all_clusters_prob[i] 
 
 
-                elif all_clusters_cont[i]  >= 0.6  and all_clusters_prob[0] - all_clusters_prob[i] <= 0.4:
+                elif all_clusters_cont[i]  >= c_cont_th  and all_clusters_prob[0] - all_clusters_prob[i] <= 0.4:
                     all_clusters_prob[0] =  all_clusters_prob[0] -  all_clusters_cont[i] * all_clusters_prob[i] 
                     # all_clusters_prob[0] =  all_clusters_prob[0] -  all_clusters_prob[i] 
 
@@ -180,8 +189,9 @@ class HallucinationChecker:
         if log:
             print('\n\n-------------------------------')
             print(f'LLM answer prob:  {final_prob}')
-            all_log = all_log + '\n\n------------------------------\n-' + f'LLM answer prob: {final_prob}, Hallucination score:{1-final_prob} \n' 
-        
+            all_log = all_log + '\n\n------------------------------\n-' + f'LLM answer prob: {final_prob}\nHallucination score:{1-final_prob} \n' 
+            all_log = all_log + f'Clusters : {clusters} Probs:{all_clusters_prob_tmp}\n\n'
+
         return prompt, selected_output, final_prob, nb_selected_samples, nb_clusters, all_log
 
 
