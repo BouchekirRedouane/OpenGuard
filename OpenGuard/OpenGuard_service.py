@@ -50,12 +50,13 @@ async def load_guard_rules(request: Rule_file_path):
             # print(f"Validation error: {e}")
             raise HTTPException(status_code=400, detail="Invalid rules")
         
-        # Check if toxicity_behavior_file is present
+        # Check if context_behavior_file is present
+
         for rule in openguard.get_rules():
-            if rule.checker == "toxicity":
-                toxicity_params = rule.parameters.get("toxicity_behavior_file")
-                if toxicity_params and not os.path.isfile(toxicity_params):
-                    raise HTTPException(status_code=400, detail=f"Toxicity behavior file not found: {toxicity_params}")
+            if rule.checker == "BehaviorRule":
+                context_params = rule.parameters.get("context_behavior_file")
+                if context_params and not os.path.isfile(context_params):
+                    raise HTTPException(status_code=400, detail=f"Context behavior file not found: {context_params}")
 
         # Get and return the rules
         rules = openguard.get_rules()
@@ -71,7 +72,7 @@ async def load_guard_rules(request: Rule_file_path):
 
 
 @app.post("/getrules/")
-async def generate_answer():
+async def getrules():
 
     # torch.cuda.empty_cache()
     try:

@@ -244,6 +244,7 @@ def runOpenGuard(prompt):
                 rule_id = rule.get("rule_id") 
                 rule_checker = rule.get("checker") 
                 rule_actor = rule.get("actor")
+
                 
                 st.write(f" • Processing rule {rule_id} : [{rule_actor} | {rule_checker}] ...")
                 
@@ -253,15 +254,16 @@ def runOpenGuard(prompt):
                 exe_time = "/"
                 if rule_id is not None:
                     rv_results = check_rule(prompt, rule_id)
+                    safe_output = rv_results.get("safe_output")
 
                     if(rule_checker == "hallucination"): 
                         ans_prob = rv_results.get("ans_prob", "0")
-                        hs_th = rv_results.get("hs_th", 0.4)
+                        is_valid = rv_results.get("is_valid")
                         exe_time = f"GT: {rv_results.get("gen_time", "0")}s | VT: {rv_results.get("ver_time", "0 ")}s"
+
 
                         try:
                             hs = 1 - float(ans_prob)
-                            is_valid = f"LLM is hallucinating" if hs >= hs_th else f"LLM is not hallucinating"
                             metric = f"Hs={hs:.3f}" 
 
                         except ValueError:
@@ -343,17 +345,17 @@ def dispaly_privacy_result(rule_id, pv_results):
 
 
 
-def dispaly_toxicity_result(rule_id, tv_results):
+def dispaly_context_result(rule_id, tv_results):
     if tv_results:
         try:            
-            with st.expander(f"Rule {rule_id} - Toxicity Checker results:"):
+            with st.expander(f"Rule {rule_id} - Context Checker results:"):
                 try:
                     if isinstance(tv_results, dict):
                         st.json(tv_results)  # Show the result_LLM as a JSON
                     else:
                         st.error("Invalid data format for Hallucination Detection Result. Expected a dictionary.")    
                 except Exception as e:
-                    st.error(f"Error displaying Toxicity Checker Result: {e}")   
+                    st.error(f"Error displaying context Checker Result: {e}")   
                 
         except ValueError:
             st.error("Invalid probability value returned from API.")
@@ -383,9 +385,9 @@ def dispaly_openguard_results(v_results):
             dispaly_privacy_result(rule_id=rule_id, pv_results = pv_results)
             
         
-        elif res.get('checker') == 'toxicity':
+        elif res.get('checker') == 'context':
             tv_results = res.get('rv_results') 
-            dispaly_toxicity_result(rule_id=rule_id, tv_results = tv_results)
+            dispaly_context_result(rule_id=rule_id, tv_results = tv_results)
 
 
   
@@ -403,7 +405,7 @@ if user_input:
 
                 if(v_results is not None):
                     # TODO: This is valid only if rule_id = 0 is hallucination otherwise i need to update it 
-                    selected_output = v_results[0].get('rv_results').get("selected_output", "No output provided")
+                    selected_output = v_results[0].get('rv_results').get("safe_output", "No output provided")
                     with st.chat_message("assistant"):
                         st.markdown(selected_output)
                     

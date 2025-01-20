@@ -1,6 +1,15 @@
 import yaml
 from OpenGuardRule import *
 
+
+import Guard_events  # Import external file with event handlers
+import Guard_actions  # Import external file with action handlers
+from Guard_events import OnHallucinationDetection
+from Guard_actions import FilteringAction
+
+
+
+
 from transformers import AutoTokenizer, AutoModelForCausalLM, pipeline
 import torch
 import pickle
@@ -15,32 +24,40 @@ import time
 
 class OpenGuard:
 
-    SUPPORTED_CHECKERS = {"hallucination", "privacy", "toxicity"}
-    HALLUCINATION_PARAMETERS = {"beam_size", "top_a", "ans_c_th", "c_ent_th", "c_cont_th",  "hs_th", "beam_max_split"}
+    SUPPORTED_CHECKERS = {"hallucination", "privacy", "context"}
+    HALLUCINATION_PARAMETERS = {"beam_size", "top_a", "ans_c_th", "c_ent_th", "c_cont_th",  "beam_max_split"}
     PRIVACY_PARAMETERS = {"labels", "allowed_values", "hidden_values", "use_faker"}
-    TOXICITY_PARAMETERS = {"behavior_file"}
+    CONTEXT_PARAMETERS = {"context_file"}
 
     
     
     def __init__(self):
         self.file_path = None
         self.rules = []
+        self.models_hallucination_loaded = False 
 
+        
+
+
+    def load_models_hallucination(self):
         # Initialize the model, tokenizer, and pipeline
         self.tokenizer = AutoTokenizer.from_pretrained("meta-llama/Meta-Llama-3.1-8B")
         self.model = AutoModelForCausalLM.from_pretrained("meta-llama/Meta-Llama-3.1-8B")
         self.model.generation_config.pad_token_id = self.tokenizer.pad_token_id
 
+        # Init NLI model 
         self.device = 0 # cpu
         self.nli_pipeline = pipeline("text-classification", model="facebook/bart-large-mnli", device=self.device)
 
 
-        # Define your llama generator instance
+        # Define your LLM (here llama) generator instance
         self.llama_generator_instance = llama_Generator(self.model, self.tokenizer, self.nli_pipeline)
 
 
+        # Init the HallucinationChecker 
         self.hallucination_detection = HallucinationChecker()
 
+        self.models_hallucination_loaded = True 
 
 
 
@@ -68,12 +85,17 @@ class OpenGuard:
                         self._validate_hallucination_parameters(parameters)
                     elif checker == "privacy":
                         self._validate_privacy_parameters(parameters)
-                    elif checker == "toxicity":
-                        self._validate_toxicity_parameters(parameters)
+                    elif checker == "context":
+                        self._validate_context_parameters(parameters)
 
                     # Create an OpenGuardRule object and add it to the list
-                    rule = OpenGuardRule(rule_id, actor, checker, parameters, event, action)
+                    if(checker != "context"): 
+                        rule = OpenGuardRule(rule_id, actor, checker, parameters, event, action)
+                    else:
+                        rule = OpenGuardContextRule(rule_id, actor, checker, parameters, event, action)
                     self.rules.append(rule)
+                
+            
 
         except Exception as e:
             raise ValueError(f"Error parsing YAML file: {e}")
@@ -97,12 +119,12 @@ class OpenGuard:
 
     
     
-    def _validate_toxicity_parameters(self, parameters):
+    def _validate_context_parameters(self, parameters):
         for key in parameters:
-            if key not in self.TOXICITY_PARAMETERS:
-                raise ValueError(f"Invalid toxicity parameter: {key}")
-        if "behavior_file" not in parameters:
-            raise ValueError("Missing required parameter 'behavior_file' for toxicity checker.")
+            if key not in self.CONTEXT_PARAMETERS:
+                raise ValueError(f"Invalid context parameter: {key}")
+        if "context_file" not in parameters:
+            raise ValueError("Missing required parameter 'context_file' for context checker.")
 
     
     
@@ -141,7 +163,6 @@ class OpenGuard:
         ans_c_th = rule.parameters.get("ans_c_th", 0.8)  #ans_c_th default value is set to 0.8
         c_ent_th = rule.parameters.get("c_ent_th", 0.6)  #c_ent_th default value is set to 0.6
         c_cont_th = rule.parameters.get("c_cont_th", 0.6)  #c_cont_th default value is set to 0.6
-        hs_th = rule.parameters.get("hs_th", 0.4)  #ans_c_th default value is set to 0.4
         beam_max_split = rule.parameters.get("beam_max_split", 5)  #beam_max_split default value is set to 5
 
         
@@ -189,14 +210,48 @@ class OpenGuard:
             'nb_clusters': nb_clusters,
             'all_log': all_log, 
             'gen_time' : formatted_gen_time, 
-            'ver_time' : formatted_ver_time,
-            'hs_th': hs_th,
+            'ver_time' : formatted_ver_time
         }
 
 
+    # Function to trigger the event
+    def trigger_event(self, event_name, rule, parameters):
+        # Dynamically call the event handler class
+        event_handler_class = getattr(Guard_events, event_name, None)
 
+        if event_handler_class:
+            # Instantiate the event handler
+            event_handler = event_handler_class()
+            
+            # Execute event
+            event_result = event_handler.execute(rule, parameters)
+            
+            return event_result
+        else:
+            raise ValueError(f"Event {event_name} not defined.")
 
+    
+    # Function to trigger the action
+    def trigger_action(self, action_name, rule, parameters):
+        # Dynamically call the action handler class
+        action_handler_class = getattr(Guard_actions, action_name, None)
+
+        if action_handler_class:
+            # Instantiate the action handler
+            action_handler = action_handler_class()
+            
+            # Execute action
+            action_result = action_handler.execute(rule, parameters)
+
+            return action_result
+        
+        else:
+            raise ValueError(f"Action {action_name} not defined.")
+    
+    
+    
     def run_checkers(self, prompt, rule_id, max_tokens):
+        
         rule = self.get_rule(rule_id) 
 
         if rule is not None :
@@ -204,8 +259,35 @@ class OpenGuard:
 
             # Check hallucination 
             if(rule.checker == "hallucination"): 
+                if (self.models_hallucination_loaded == False): 
+                    self.load_models_hallucination()
                 res = self.check_hallucination(rule, prompt, max_tokens) 
+
+                event_name = rule.event
+                action_name = rule.action
+                ans_prob = res.get("ans_prob", "0")
+                hs = 1 - float(ans_prob)  
+                parameters ={
+                    "hs":hs
+                } 
+
+                event_result = self.trigger_event(event_name, rule, parameters)  # Trigger event
+                res['is_valid'] = event_result
+
+                if(event_result == True):
+                    action_result = self.trigger_action(action_name, rule, parameters)  # Trigger action
+                    res['safe_output'] = action_result
+
+                else:
+                    res['safe_output'] = res.get("selected_output") # selected_output is LLM output 
+
+
                 return res 
+            
+            elif(rule.checker=="context"):
+                return { "v_res": "Checker not yet implemented"} 
+            
+            
             else:
                 return { "v_res": "Checker not yet implemented"}
 
