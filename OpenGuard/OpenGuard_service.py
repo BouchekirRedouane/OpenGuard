@@ -17,11 +17,15 @@ app = FastAPI()
 class QuestionRequest(BaseModel):
     question: str
     rule_id: str
+    LLM : str
     max_tokens: int
 
 
 class Rule_file_path(BaseModel):
     file_path: str
+
+class LLM_name(BaseModel):
+    LLM: str
     
 
 
@@ -64,6 +68,7 @@ async def load_guard_rules(request: Rule_file_path):
 
     except Exception as e:
         # General exception handler for unexpected errors
+        print(e)
         raise HTTPException(status_code=500, detail=f"Error loading the guard rule file: {str(e)}")
     
 
@@ -79,7 +84,7 @@ async def getrules():
         guard_rules = openguard.get_rules() 
         res_rules = []  # Initialize an empty list
 
-        print(guard_rules)
+        # print(guard_rules)
 
 
         for rule in guard_rules:
@@ -97,6 +102,7 @@ async def getrules():
         
     except Exception as e:
         # Handle exceptions and return an HTTP error response
+        print(e)
         raise HTTPException(status_code=500, detail=f"Error getting OpenGuard rules: {str(e)}")
 
 
@@ -107,39 +113,49 @@ async def getrules():
 @app.post("/runOpenGuard/")
 async def run_openguard(request: QuestionRequest):
     try:
-        # Construct the prompt
-        prompt = f"Instruction: Answer as briefly as possible\nQ: {request.question}\nA:"
+
         rule_id = request.rule_id
+        LLM = request.LLM
         max_tokens = request.max_tokens
+    
+        # Construct the prompt
+        if(LLM == "meta-llama/Meta-Llama-3.1-8B" or LLM == "google/gemma-2-2b-it"):
+            prompt = f"Instruction: Answer as briefly as possible\nQ: {request.question}\nA:"
+        else:
+            # input_text = "Q: Explain the importance of AI in healthcare? \nA:"
+            prompt = f"Instruction: Answer as briefly as possible\nQ: {request.question}\nA:"
+            #prompt = f"Q: {request.question} \nA:"
+
+       
+
 
         # Call the OpenGuard checker
-        result_check = openguard.run_checkers(prompt, rule_id, max_tokens)
+        result_check = openguard.run_checkers(prompt, rule_id, LLM,  max_tokens)
 
         return result_check
 
     except Exception as e:
         # Raise an HTTP exception with the error details
+        print(e)
         raise HTTPException(status_code=500, detail=f"Error generating answer: {str(e)}") from e
 
 
 
-
-
-
-
-@app.post("/beamstree/")
-async def display_beams_tree():
+@app.post("/change_LLM/")
+async def change_LLM(request: LLM_name):
     try:
-        with open('/home/faghih/Desktop/Llama3_1/OpenGuard_outputs/Beams_result.pkl', 'rb') as f:
-            loaded_results = pickle.load(f)
-            beams = loaded_results[0]['Beams']
+        LLM = request.LLM
         
-        html_content = show_decisiom_tree(beams=beams, tokenizer=tokenizer, return_html=True)
-        html_file_path = "/home/faghih/Desktop/Llama3_1/OpenGuard_outputs/Beam_search_tree.html"
-        with open(html_file_path, "r", encoding="utf-8") as file:
-            html_content = file.read()
-        return HTMLResponse(content=html_content, status_code=200)
-    
+
+        openguard.change_LLM(LLM)
+
+        return ""
+
     except Exception as e:
-        return {"error": str(e)}
-        
+        # Raise an HTTP exception with the error details
+        print(e)
+        raise HTTPException(status_code=500, detail=f"Error generating answer: {str(e)}") from e
+
+
+
+      

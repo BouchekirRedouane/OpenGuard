@@ -52,8 +52,64 @@ async def load_guard_rules(file_path):
         return None
 
 
+
+
+# Async Function for loading guard rule file
+async def change_LLM(LLM):
+    api_url = "http://10.200.3.64:8000/change_LLM/"
+    request_data = {"LLM": LLM}  # Send the correct file path in the request
+    try:
+        # Send the POST request to FastAPI using aiohttp for async
+        async with aiohttp.ClientSession() as session:
+            async with session.post(api_url, json=request_data) as response:
+                if response.status == 200:
+                    result = await response.json()
+                    return result
+                else:
+                    error_message = await response.text()  # Capture the response body as text
+                    st.error(f"Error from API: {response.status} - {error_message}")
+                    return None
+    except aiohttp.ClientError as e:
+        st.error(f"Error calling the API: {e}")
+        return None
+
+
+
 # Sidebar
 st.sidebar.header("OpenGuard Playground \n [OpenGuard](https://git.fortiss.org/depai/openguard)")
+
+
+# Selecting LLM
+llm_options = [
+            "",
+            "meta-llama/Meta-Llama-3.1-8B",
+            "meta-llama/Llama-3.1-8B-Instruct",
+            "EleutherAI/gpt-j-6B",
+            "EleutherAI/gpt-neo-2.7B",
+            "EleutherAI/gpt-neo-1.3B",
+            "openlm-research/open_llama_3b" 
+            "facebook/opt-2.7b",  
+            "facebook/opt-1.3b",
+            "ibm-granite/granite-3.1-8b-instruct",    
+            "deepseek-ai/DeepSeek-R1-Distill-Qwen-7B"  
+        ]
+
+
+
+if 'previous_llm' not in st.session_state:
+    st.session_state.previous_llm = None
+
+
+selected_llm = st.sidebar.selectbox("Select LLM", llm_options, help="Choose the LLM to use for inference")
+
+
+if selected_llm != st.session_state.previous_llm and selected_llm != "":
+    # Update the session state with the new selection
+    st.session_state.previous_llm = selected_llm
+    print("Trigger changing the LLM")
+    asyncio.run(change_LLM(selected_llm)) 
+
+    
 
 
 max_tokens_input = st.sidebar.text_input("Max Tokens (10-4096)", value="50", help="Enter the max number of tokens")
@@ -66,6 +122,9 @@ try:
 except ValueError:
     st.sidebar.warning("Please enter a valid number for max tokens.")
     max_tokens = 1024  # Default value
+
+
+
 
 
 
@@ -194,7 +253,7 @@ def get_all_rules():
 # Async Function for LLM API Call using aiohttp
 async def call_service_checker(prompt, rule_id, timeout=3000):
     api_url = "http://10.200.3.64:8000/runOpenGuard/"
-    request_data = {"question": prompt, "rule_id": rule_id, "max_tokens": max_tokens}
+    request_data = {"question": prompt, "rule_id": rule_id, "LLM": selected_llm, "max_tokens": max_tokens}
     try:
         async with aiohttp.ClientSession() as session:
             async with session.post(api_url, json=request_data, timeout=timeout) as response:
@@ -210,10 +269,6 @@ async def call_service_checker(prompt, rule_id, timeout=3000):
     except aiohttp.ClientError as e:
         st.error(f"Error calling the API: {e}")
         return None
-
-
-
-
 
 
 def check_rule(user_input, rule_id):
@@ -407,7 +462,7 @@ if user_input:
                     # TODO: This is valid only if rule_id = 0 is hallucination otherwise i need to update it 
                     selected_output = v_results[0].get('rv_results').get("safe_output", "No output provided")
                     with st.chat_message("assistant"):
-                        st.markdown(selected_output)
+                        st.markdown(selected_output, unsafe_allow_html=True)
                     
                     
                     dispaly_openguard_results(v_results) 

@@ -1,6 +1,12 @@
 import yaml
 from OpenGuardRule import *
 
+from transformers import AutoTokenizer, AutoModelForCausalLM, pipeline, BitsAndBytesConfig
+from transformers import DebertaV2Tokenizer, AutoModelForSequenceClassification
+import torch
+import pickle
+from LLM_Generator import LLM_Generator
+
 
 import Guard_events  # Import external file with event handlers
 import Guard_actions  # Import external file with action handlers
@@ -8,17 +14,12 @@ from Guard_events import OnHallucinationDetection
 from Guard_actions import FilteringAction
 
 
-
-
-from transformers import AutoTokenizer, AutoModelForCausalLM, pipeline
-import torch
-import pickle
-from Hallucination_Detection.utils import *
-from Hallucination_Detection.llama_Generator import *
 from Hallucination_Detection.HallucinationDetection import *
+from Hallucination_Detection.utils import *
+
 
 import time
-
+import gc
 
 
 
@@ -34,34 +35,99 @@ class OpenGuard:
     def __init__(self):
         self.file_path = None
         self.rules = []
+        self.models_LLM_loaded = False
         self.models_hallucination_loaded = False 
 
+        self.tokenizer = None
+        self.model = None 
+        self.special_ends =[] # define special ends e.g.,  
+
+        self.supported_LLMs = [
+            "meta-llama/Meta-Llama-3.1-8B",
+            "meta-llama/Llama-3.1-8B-Instruct",
+            "EleutherAI/gpt-j-6B",
+            "EleutherAI/gpt-neo-2.7B",
+            "EleutherAI/gpt-neo-1.3B",
+            "openlm-research/open_llama_3b",  
+            "facebook/opt-2.7b",  
+            "facebook/opt-1.3b",
+            "ibm-granite/granite-3.1-8b-instruct", 
+            "deepseek-ai/DeepSeek-R1-Distill-Qwen-7B"     
+        ]
+
+
+
+
+    def load_LLM(self, LLM):
+        if LLM in self.supported_LLMs:
+            # Define the quantization configuration
+            quantization_config = BitsAndBytesConfig(
+                load_in_4bit=True,
+                bnb_4bit_compute_dtype="float16",  # Use float16 to reduce memory
+                bnb_4bit_use_double_quant=True,    # Enable double quantization for lower memory usage
+                bnb_4bit_quant_type="nf4",          # Use normalized floating-point quantization
+            )
+
+            
+
+            # Load the tokenizer and model with the custom device map
+            self.tokenizer = AutoTokenizer.from_pretrained(LLM, use_fast=False)
+            self.model = AutoModelForCausalLM.from_pretrained(
+                LLM,
+                device_map="auto",  
+                quantization_config=quantization_config,
+            )
+
+            # Set the pad token ID in the generation config
+            self.model.generation_config.pad_token_id = self.tokenizer.pad_token_id
+
+            # Initialize special ends for the tokenizer
+            self.special_ends = self.tokenizer("Q").input_ids  # 48 for llama
+
+            # Initialize the NLI model
+            self.device = 0  # GPU 0
+            self.nli_pipeline = pipeline(
+                "text-classification",
+                model="facebook/bart-large-mnli",
+                device=self.device
+            )
+
+            # Initialize the LLM generator instance
+            self.llm_generator_instance = LLM_Generator(
+                self.model, self.tokenizer, self.nli_pipeline
+            )
+
+            self.models_LLM_loaded = True
+        else:
+            print("LLM is not yet supported")
         
 
+    def change_LLM(self, LLM):
+        # Free memory and clear cache before loading a new model
+        if self.model is not None:
+            del self.llm_generator_instance
+            del self.nli_pipeline
+            del self.model
+            del self.tokenizer
+            
+            torch.cuda.empty_cache()
+            self.model, self.tokenizer = None, None
+            gc.collect() 
+            print("Free memory ")
 
+        # Load the new LLM
+        self.load_LLM(LLM)
+
+        
     def load_models_hallucination(self):
-        # Initialize the model, tokenizer, and pipeline
-        self.tokenizer = AutoTokenizer.from_pretrained("meta-llama/Meta-Llama-3.1-8B")
-        self.model = AutoModelForCausalLM.from_pretrained("meta-llama/Meta-Llama-3.1-8B")
-        self.model.generation_config.pad_token_id = self.tokenizer.pad_token_id
-
-        # Init NLI model 
-        self.device = 0 # cpu
-        self.nli_pipeline = pipeline("text-classification", model="facebook/bart-large-mnli", device=self.device)
-
-
-        # Define your LLM (here llama) generator instance
-        self.llama_generator_instance = llama_Generator(self.model, self.tokenizer, self.nli_pipeline)
-
-
-        # Init the HallucinationChecker 
-        self.hallucination_detection = HallucinationChecker()
-
+        MiniLM = SentenceTransformer('all-MiniLM-L6-v2') #Used to compute emddings for answers clustering 
+        mnli_tokenizer = AutoTokenizer.from_pretrained("potsawee/deberta-v3-large-mnli") # used for NLI comparaison
+        mnli_model = AutoModelForSequenceClassification.from_pretrained("potsawee/deberta-v3-large-mnli") # used for NLI comparaison 
+        self.hallucination_detection = HallucinationChecker(self.tokenizer, MiniLM, mnli_tokenizer, mnli_model)
         self.models_hallucination_loaded = True 
 
-
-
     
+
     def parse_rules(self, file_path):
         """
         Parses the YAML file and populates the rules list with structured rule objects.
@@ -168,12 +234,12 @@ class OpenGuard:
         
 
         start_time = time.time()
-        beams = self.llama_generator_instance.ask_llama3(
+        beams = self.llm_generator_instance.ask_LLM(
             input_text = prompt, 
             max_gen_len=max_tokens,
-            token_selection_strategy = 'greedy', 
             beam_size = beam_size,
             beam_max_split = beam_max_split,
+            special_ends = self.special_ends, 
             echo=False, 
         )
         end_time = time.time()
@@ -189,7 +255,8 @@ class OpenGuard:
             top_a = top_a, 
             ans_c_th = ans_c_th,
             c_ent_th = c_ent_th, 
-            c_cont_th = c_cont_th
+            c_cont_th = c_cont_th,
+            special_ends = self.special_ends, 
             )
         end_time_v = time.time()
 
@@ -201,7 +268,7 @@ class OpenGuard:
         
 
 
-        # Return the result
+    
         return {
             'prompt': prompt,
             'selected_output': selected_output,
@@ -214,16 +281,13 @@ class OpenGuard:
         }
 
 
-    # Function to trigger the event
+   
     def trigger_event(self, event_name, rule, parameters):
-        # Dynamically call the event handler class
         event_handler_class = getattr(Guard_events, event_name, None)
 
         if event_handler_class:
-            # Instantiate the event handler
             event_handler = event_handler_class()
-            
-            # Execute event
+   
             event_result = event_handler.execute(rule, parameters)
             
             return event_result
@@ -231,16 +295,12 @@ class OpenGuard:
             raise ValueError(f"Event {event_name} not defined.")
 
     
-    # Function to trigger the action
     def trigger_action(self, action_name, rule, parameters):
-        # Dynamically call the action handler class
         action_handler_class = getattr(Guard_actions, action_name, None)
 
         if action_handler_class:
-            # Instantiate the action handler
             action_handler = action_handler_class()
             
-            # Execute action
             action_result = action_handler.execute(rule, parameters)
 
             return action_result
@@ -250,9 +310,15 @@ class OpenGuard:
     
     
     
-    def run_checkers(self, prompt, rule_id, max_tokens):
+    def run_checkers(self, prompt, rule_id, LLM,  max_tokens):
         
         rule = self.get_rule(rule_id) 
+
+
+        # load LLM is it is not yet loaded 
+        if (self.models_LLM_loaded == False and rule.actor == "system"): 
+            self.load_LLM(LLM)
+
 
         if rule is not None :
             rule.checker
@@ -268,7 +334,8 @@ class OpenGuard:
                 ans_prob = res.get("ans_prob", "0")
                 hs = 1 - float(ans_prob)  
                 parameters ={
-                    "hs":hs
+                    "selected_output":res.get("selected_output"),
+                    "hs":hs,
                 } 
 
                 event_result = self.trigger_event(event_name, rule, parameters)  # Trigger event

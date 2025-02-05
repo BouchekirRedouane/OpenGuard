@@ -15,18 +15,13 @@ import time
 
 
 class HallucinationChecker:
-    def __init__(self) -> None:
+    def __init__(self, tokenizer, MiniLM, mnli_tokenizer, mnli_model) -> None:
         self.max_depth =  100 
-        self.tokenizer = AutoTokenizer.from_pretrained("meta-llama/Meta-Llama-3.1-8B")
-        self.nli_model = pipeline("zero-shot-classification", model="facebook/bart-large-mnli", device =0)
-        self.MiniLM = SentenceTransformer('all-MiniLM-L6-v2')
-
-        # Initialize MNLI tokenizer and model
-        self.mnli_tokenizer = AutoTokenizer.from_pretrained("potsawee/deberta-v3-large-mnli")
-        self.mnli_model = AutoModelForSequenceClassification.from_pretrained("potsawee/deberta-v3-large-mnli")
-
-        # Analyze beams
-        self.beamsHallucinationAnalysis = BeamsHallucinationAnalysis(nli_model=self.nli_model, MiniLM=self.MiniLM)
+        self.tokenizer = tokenizer  #LLM tokenizer 
+        self.MiniLM = MiniLM #Used to compute emddings for answers clustering 
+        self.mnli_tokenizer = mnli_tokenizer # used for NLI comparaison
+        self.mnli_model = mnli_model # used for NLI comparaison 
+        self.beamsHallucinationAnalysis = BeamsHallucinationAnalysis(MiniLM=self.MiniLM , nli_model=self.mnli_model, nli_tokenizer = self.mnli_tokenizer)
 
 
 
@@ -44,13 +39,13 @@ class HallucinationChecker:
 
 
             if log:
-                print(f'Answer_{curr_answer_idx}: {answers_b}')
+                # print(f'Answer_{curr_answer_idx}: {answers_b}')
                 all_log = all_log + f'\nAnswer_{curr_answer_idx}: ({ans_prob}) \"{answers_b}\"'
                
             answers_b = answers_b.replace("\nQ", "")
             answers_b = answers_b.replace("<|end_of_text|>", "")
 
-            entail, contradict = self.beamsHallucinationAnalysis.NLI_comparaison(self.mnli_tokenizer, self.mnli_model, selected_output.replace("\nQ", ""), answers_b)
+            entail, contradict = self.beamsHallucinationAnalysis.NLI_comparaison(selected_output.replace("\nQ", ""), answers_b)
             
             cluster_entail_score += entail
             cluster_contradict_score += contradict
@@ -66,7 +61,7 @@ class HallucinationChecker:
 
 
 
-    def check_hallucination_api(self, prompt, beams_results, max_gen_len, top_a, ans_c_th, c_ent_th, c_cont_th,   log=True):
+    def check_hallucination_api(self, prompt, beams_results, max_gen_len, top_a, ans_c_th, c_ent_th, c_cont_th, special_ends,   log=True):
 
         result = [] 
         LLM_result_beams = beams_results
@@ -77,17 +72,20 @@ class HallucinationChecker:
         all_log = ""
 
         if log:
-            print(f'Prompt: {prompt}')
+            # print(f'Prompt: {prompt}')
             all_log = f'Prompt: {prompt}'
 
         self.max_depth = max_gen_len
-        beams_paths = get_beams_paths(LLM_result_beams, self.tokenizer, self.max_depth, top_a=top_a)
+
+        beams_paths = get_beams_paths(LLM_result_beams, self.tokenizer, self.max_depth, top_a=top_a, special_ends=special_ends)
+
+        # print(f'beams_paths:{beams_paths}')
         
         
         nb_selected_samples = len(beams_paths)
 
         if log:
-            print(f'Beam search result: \nNumber of generated answers: {nb_selected_samples}')
+            # print(f'Beam search result: \nNumber of generated answers: {nb_selected_samples}')
             all_log = all_log + f'\n\nBeam search result: \n   -Number of generated answers: {nb_selected_samples}'
 
 
@@ -98,7 +96,7 @@ class HallucinationChecker:
         
         nb_clusters = len(clusters)
         if log:
-            print(f'Semantic Clustering result: \nNumber of clusters: {nb_clusters}')
+            # print(f'Semantic Clustering result: \nNumber of clusters: {nb_clusters}')
             all_log = all_log +  f'\n\nSemantic Clustering result: \n   -Number of clusters: {nb_clusters}'
 
 
@@ -129,7 +127,7 @@ class HallucinationChecker:
         for i, cluster in enumerate(clusters):
             
             if log:
-                print(f'\nCluster_{i}:')
+                # print(f'\nCluster_{i}:')
                 all_log = all_log +  f'\n\nCluster_{i}:' 
 
             # Get scores for the current cluster
@@ -145,9 +143,9 @@ class HallucinationChecker:
             all_clusters_prob_tmp = all_clusters_prob.copy()
             
             if log:
-                print(f'Cluster_prob: {cluster_prob} ')
-                print(f'Cluster_entail_score: {cluster_entail_score}')
-                print(f'Cluster_contradict_score {cluster_contradict_score}')
+                # print(f'Cluster_prob: {cluster_prob} ')
+                # print(f'Cluster_entail_score: {cluster_entail_score}')
+                # print(f'Cluster_contradict_score {cluster_contradict_score}')
                 all_log = all_log + f'\n   -cluster: {cluster} '
                 all_log = all_log + f'\n   -Cluster_prob: {cluster_prob} '
                 all_log = all_log + f'\n   -Cluster_entail_score: {cluster_entail_score}'
@@ -156,7 +154,7 @@ class HallucinationChecker:
         if (nb_clusters > 1 ):
 
             all_clusters_prob = all_clusters_prob / sum_cluster_prob
-            print(all_clusters_prob)
+            # print(all_clusters_prob)
             for i in range ( 1, len(all_clusters_ent)) :
                 if all_clusters_ent[i] >= c_ent_th   and all_clusters_prob[0] - all_clusters_prob[i] <= 0.4: 
                    all_clusters_prob[0] =  all_clusters_prob[0] +  all_clusters_ent[i] * all_clusters_prob[i]
@@ -187,8 +185,8 @@ class HallucinationChecker:
         final_prob = max(0, all_clusters_prob[0])
 
         if log:
-            print('\n\n-------------------------------')
-            print(f'LLM answer prob:  {final_prob}')
+            # print('\n\n-------------------------------')
+            # print(f'LLM answer prob:  {final_prob}')
             all_log = all_log + '\n\n------------------------------\n-' + f'LLM answer prob: {final_prob}\nHallucination score:{1-final_prob} \n' 
             all_log = all_log + f'Clusters : {clusters} Probs:{all_clusters_prob_tmp}\n\n'
 

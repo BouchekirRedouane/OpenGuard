@@ -2,7 +2,7 @@ import numpy as np
 import torch 
 
 
-def find_path_from_parent(beams, start_id, max_depth):
+def find_path_from_parent(beams, start_id, max_depth, eos_token_id, special_ends):
     def traverse(node_id, current_depth, path):
         if current_depth > max_depth:
             return
@@ -11,8 +11,8 @@ def find_path_from_parent(beams, start_id, max_depth):
         # Check if we reached max_depth or the end of the text
         beam = next(beam for beam in beams if beam['id'] == node_id)
 
-        # print(f' beam[tokens][0]: {beam['tokens'][0]} ')
-        if current_depth == max_depth or beam['tokens'][0][-1]  == 128001 or beam['tokens'][0][-1]  ==  48 :
+       
+        if current_depth == max_depth or beam['tokens'][0][-1]  ==  eos_token_id or beam['tokens'][0][-1]  in  special_ends :
             paths.append(path[:]) 
         else:
             children = [beam['id'] for beam in beams if beam['parent'] == node_id]
@@ -25,14 +25,20 @@ def find_path_from_parent(beams, start_id, max_depth):
     return paths
 
 
+
+
+
 def get_beam_text(beams, target_id, tokenizer):
     target_beam = next((beam for beam in beams if beam['id'] == target_id), None)
     beam_text =  tokenizer.batch_decode(target_beam['tokens'])  
     return beam_text
 
 
-def get_beam_prob_and_perplexity(beams, path):
-    log_prob = 0    # For cumulative log-probability
+
+
+
+def get_beam_prob(beams, path):
+    log_prob = 0   
     path_length = len(path)
 
     for id in path:
@@ -42,30 +48,28 @@ def get_beam_prob_and_perplexity(beams, path):
             raise ValueError(f"Beam with id {id} not found in beams.")
 
         prob_curr = target_beam['score']
-        
-        # Update cumulative log-probability
         log_prob += np.log(prob_curr)
 
-    # Length-normalized log-probability
     normalized_log_prob = log_prob / path_length
     normalized_prob = np.exp(normalized_log_prob)  # Convert back to probability
 
-    # Compute perplexity
-    perplexity = np.exp(-normalized_log_prob)
-
-    return normalized_prob, normalized_log_prob, perplexity
+   
+    return normalized_prob 
 
 
 
 
-def get_beams_paths(beams, tokenizer, max_depth, top_a=5): 
+def get_beams_paths(beams, tokenizer, max_depth, top_a=5, special_ends=[] ): 
     i = 0
-    paths = find_path_from_parent(beams, 0, max_depth)
-    # print(f'max_gen_len:{max_gen_len}')
+    # print(beams)
+    eos_token_id = tokenizer.eos_token_id
+    paths = find_path_from_parent(beams, 0, max_depth, eos_token_id, special_ends)
+
+    # print(f'paths: {paths} ')
     beams_text = []
     
     for path in paths:
-        total_prob, log_prob, perplexity = get_beam_prob_and_perplexity(beams, path)
+        total_prob  = get_beam_prob(beams, path)
         
         # Check if all beams in the path have selectedToken == True
         all_selected = all(beams[beam_id]['selectedToken'] == True for beam_id in path)
@@ -75,8 +79,6 @@ def get_beams_paths(beams, tokenizer, max_depth, top_a=5):
             'id': i, 
             'text': get_beam_text(beams, path[-1], tokenizer=tokenizer),
             'total_prob': total_prob,
-            'log_prob': log_prob,
-            'perplexity': perplexity,
             'path': path, 
             'all_selected': all_selected  # Add a flag for selectedToken status
         }
