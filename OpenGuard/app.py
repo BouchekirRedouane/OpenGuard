@@ -12,6 +12,13 @@ import streamlit as st
 
 import aiohttp
 import os
+import streamlit.components.v1 as components 
+
+import tempfile
+import webbrowser
+
+from Hallucination_Detection.utils import *
+
 
 # Configure Streamlit page
 st.set_page_config(
@@ -112,16 +119,21 @@ if selected_llm != st.session_state.previous_llm and selected_llm != "":
     
 
 
+# System prompt input
+sys_inst = st.sidebar.text_area("System Instruction:", "Instruction: Answer as briefly as possible")
+
+
+
 max_tokens_input = st.sidebar.text_input("Max Tokens (10-4096)", value="50", help="Enter the max number of tokens")
 try:
-    max_tokens = int(max_tokens_input)  # Convert input to an integer
+    max_tokens = int(max_tokens_input)  
     if max_tokens < 10:
-        max_tokens = 10  # Set a lower limit for max tokens
+        max_tokens = 10  
     elif max_tokens > 4096:
-        max_tokens = 4096  # Set an upper limit for max tokens
+        max_tokens = 4096  
 except ValueError:
     st.sidebar.warning("Please enter a valid number for max tokens.")
-    max_tokens = 1024  # Default value
+    max_tokens = 1024  
 
 
 
@@ -253,7 +265,7 @@ def get_all_rules():
 # Async Function for LLM API Call using aiohttp
 async def call_service_checker(prompt, rule_id, timeout=3000):
     api_url = "http://10.200.3.64:8000/runOpenGuard/"
-    request_data = {"question": prompt, "rule_id": rule_id, "LLM": selected_llm, "max_tokens": max_tokens}
+    request_data = {"prompt": prompt, "rule_id": rule_id, "LLM": selected_llm, "max_tokens": max_tokens}
     try:
         async with aiohttp.ClientSession() as session:
             async with session.post(api_url, json=request_data, timeout=timeout) as response:
@@ -306,20 +318,26 @@ def runOpenGuard(prompt):
 
                 is_valid = "/"
                 metric = "/"
+                hs = "/"
+                c_entropy = "/"
                 exe_time = "/"
+
                 if rule_id is not None:
                     rv_results = check_rule(prompt, rule_id)
                     safe_output = rv_results.get("safe_output")
 
                     if(rule_checker == "hallucination"): 
-                        ans_prob = rv_results.get("ans_prob", "0")
+                        hs = rv_results.get("hs", "0") 
+                        c_entropy = rv_results.get("c_entropy", "0") 
                         is_valid = rv_results.get("is_valid")
                         exe_time = f"GT: {rv_results.get("gen_time", "0")}s | VT: {rv_results.get("ver_time", "0 ")}s"
 
 
                         try:
-                            hs = 1 - float(ans_prob)
-                            metric = f"Hs={hs:.3f}" 
+                            hs_val = float(hs)
+                            c_entropy_val = float(c_entropy)
+                            metric_c_entropy = f"Cluster entropy={c_entropy_val:.3f}" 
+                            metric_hs  = f"hs={hs_val:.3f}" 
 
                         except ValueError:
                             st.error("Invalid probability value returned from API.")
@@ -333,7 +351,8 @@ def runOpenGuard(prompt):
                             "actor": rule_actor, 
                             "checker" : rule_checker, 
                             "is_valid" : is_valid,
-                            "metric" : metric, 
+                            "metric (hs)" : metric_hs,
+                            "metric (CE)" : metric_c_entropy, 
                             "Ver_time": exe_time, 
                             "rv_results" : rv_results,
                         } 
@@ -345,8 +364,8 @@ def runOpenGuard(prompt):
                             "rule_id" : rule_id,
                             "actor": rule_actor, 
                             "checker" : rule_checker, 
-                            "is_valid" : is_valid,
-                            "metric" : metric, 
+                            "is_valid" : is_valid, 
+                            "Ver_time": exe_time, 
                             "Ver_time": exe_time, 
                             "rv_results" : rv_results,
                         } 
@@ -366,7 +385,13 @@ def dispaly_hallucination_result(rule_id, hv_results):
             with st.expander(f"Rule {rule_id} - Hallucination Detection results:"):
                 try:
                     if isinstance(hv_results, dict):
-                        st.json(hv_results)  # Show the result_LLM as a JSON
+                        filtered_results = {k: v for k, v in hv_results.items() if k != "beams"}
+                        st.json(filtered_results)
+
+                        beams = hv_results.get('beams')
+                        if beams:
+                            html_content = show_decisiom_tree(beams=beams, LLM_name=selected_llm, return_html=True)
+                            components.html(html_content, height=800)
                     else:
                         st.error("Invalid data format for Hallucination Detection Result. Expected a dictionary.")    
                 except Exception as e:
@@ -433,6 +458,8 @@ def dispaly_openguard_results(v_results):
         if res.get('checker') == 'hallucination': 
             hv_results = res.get('rv_results')
             dispaly_hallucination_result(rule_id=rule_id, hv_results=hv_results)
+
+              
         
         
         elif res.get('checker') == 'privacy':
@@ -443,6 +470,8 @@ def dispaly_openguard_results(v_results):
         elif res.get('checker') == 'context':
             tv_results = res.get('rv_results') 
             dispaly_context_result(rule_id=rule_id, tv_results = tv_results)
+
+        
 
 
   
@@ -456,7 +485,12 @@ if user_input:
                 with st.chat_message("user"):
                     st.markdown(user_input)
 
-                v_results = runOpenGuard(user_input)
+                prompt ={
+                        'sys_inst':sys_inst, 
+                        'query':user_input  
+                } 
+                
+                v_results = runOpenGuard(prompt)
 
                 if(v_results is not None):
                     # TODO: This is valid only if rule_id = 0 is hallucination otherwise i need to update it 

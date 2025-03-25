@@ -5,6 +5,8 @@ import tkinter as tk
 from tkinter import Tk, Button
 import numpy as np
 
+from transformers import AutoTokenizer
+
 
 
 # Function to compute hierarchical positions (inverted Y-coordinate for root at the top)
@@ -25,22 +27,18 @@ def set_tree_positions(G, root, level=0, pos=None, parent=None, width=1.0, xcent
 
 
 
-def show_decisiom_tree(beams, tokenizer, return_html=False): 
-    # Create a directed graph
+def show_decisiom_tree(beams, LLM_name, return_html=True): 
+
+    
+
+    tokenizer = AutoTokenizer.from_pretrained(LLM_name, use_fast=False) 
+
     G = nx.DiGraph()
-
-    # Initialize the PyVis Network object
     net = Network(height="100vh", width="100%", notebook=False, cdn_resources='in_line',select_menu=True)
-
-
-    # Add nodes and edges to the PyVis network and NetworkX graph
     for node in beams:
         node_id = node['id']
-        
-        
         parent_id = node['parent']
-        # print(f'node: {node_id} and parent: {parent_id}')
-        
+       
         if parent_id is None:
             token = tokenizer.batch_decode(node['tokens'])  
         else:
@@ -54,19 +52,7 @@ def show_decisiom_tree(beams, tokenizer, return_html=False):
         
             
         
-        tokens = node['tokens'][0]  # Extract the fst (and only) list of tokens
-        if node['importance_coefs'] is not None and len(node['importance_coefs']) > 0:
-            
-            # Iterate and build the formatted text
-            for token, coef in zip(tokens, node['importance_coefs']):
-                token_label = tokenizer.decode(token)  # Decode the token
-                details_text += f"Token: ({str(token_label)} | {coef:.6f})\n"
-        
-        if node['hidden_states'] is not None and len(node['hidden_states']) > 0:
-            hs = node['hidden_states'][0] 
-            details_text += f"\n\n Hidden states: Nb. layers: {len(node['hidden_states']) }, for eahc layer:  {hs[0].shape}" 
-            
-        
+              
         # Set color based on selectedToken value
         node_color = '#FF6347' if node['selectedToken'] else '#87CEFA' 
         

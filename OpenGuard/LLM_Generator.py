@@ -17,13 +17,8 @@ class LLM_Generator:
             self.tokens = tokens  
             self.score = score 
             self.parent = parent 
-            self.selectedToken = selectedToken 
-
-        def set_hidden_states(self, hidden_states):
-            self.hidden_states = hidden_states
-
-        def set_importance_coefs(self, importance_coefs):
-            self.importance_coefs = importance_coefs
+            self.selectedToken = selectedToken
+            self.importance_coefs = importance_coefs 
         
 
     class AllBeams:
@@ -53,133 +48,165 @@ class LLM_Generator:
 
 
 
+    
+
+    def ask_LLM_CoVe(self, input_text, max_gen_len):
+        # Ensure tokenizer has a padding token
+        if self.tokenizer.pad_token is None:
+            self.tokenizer.pad_token = self.tokenizer.eos_token  # Set pad token as EOS
+
+        # Tokenize input text with explicit padding
+        inputs = self.tokenizer(
+            input_text,
+            return_tensors="pt",
+            padding=True,  # Enable padding
+            truncation=True
+        )
+
+        # Move tensors to the correct device
+        input_ids = inputs.input_ids.to(self.model.device)
+        attention_mask = inputs.attention_mask.to(self.model.device)
+
+        # Generate response with greedy decoding
+        with torch.no_grad():
+            output_ids = self.model.generate(
+                input_ids=input_ids,
+                attention_mask=attention_mask,
+                max_length=input_ids.shape[1] + max_gen_len,
+                pad_token_id=self.tokenizer.pad_token_id,  # Ensure padding works
+                eos_token_id=self.tokenizer.eos_token_id,
+                do_sample=False
+            )
+
+        # Decode output
+        response_text = self.tokenizer.decode(output_ids[0], skip_special_tokens=True)
+        return response_text
+
+
+
+
+
+
     def ask_LLM(self, input_text, max_gen_len, beam_size=2, beam_max_split=3, special_ends =[], echo=False):
         # Tokenize the input text
-        inputs_ids = self.tokenizer(input_text, return_tensors="pt").input_ids        
+        inputs_ids = self.tokenizer(input_text, return_tensors="pt").input_ids     
+        # print(inputs_ids)   
         beams = self.generate(inputs_ids, max_gen_len=max_gen_len,  beam_size=beam_size,  input_text= input_text, beam_max_split=beam_max_split, special_ends = special_ends,  echo=echo)
         return beams
     
 
 
 
-    def generate(self, prompt_tokens: torch.Tensor, max_gen_len: int, beam_size: int, input_text = "", beam_max_split=5, special_ends =[],   echo: bool = False) -> Tuple[List[List[int]], List[dict]]:
+    def generate(self, prompt_tokens: torch.Tensor, max_gen_len: int, beam_size: int, input_text = "", 
+             beam_max_split=5, special_ends =[], echo: bool = False) -> Tuple[List[List[int]], List[dict]]:
+
         if echo:
-            # print('Starting generation...')
             pass 
 
-        # Initialization
         bsz = prompt_tokens.size(0)
         assert bsz == 1, "Batch size > 1 not supported in this version."
         eos_token_id = self.tokenizer.eos_token_id 
 
-
-        # Prepare initial beam
         id = 0 
         parent = None
-        beams = [self.BeamNode(id = id, tokens=prompt_tokens.clone(), score=1.0, hidden_states=[], importance_coefs=[], parent = parent, selectedToken=True)]
+        beams = [self.BeamNode(id=id, tokens=prompt_tokens.clone(), score=1.0, 
+                            hidden_states=[], importance_coefs=[], parent=parent, selectedToken=True)]
         all_beams = self.AllBeams()
         max_split = beam_max_split
         curr_split = 0 
-
 
         for cur_pos in range(prompt_tokens.size(1), prompt_tokens.size(1) + max_gen_len):
             new_beams = [] 
 
             for beam in beams:
                 with torch.no_grad():
+                    outputs = self.model(beam.tokens[:, :cur_pos], output_attentions=True)  # Enable attention extraction
+                    logits = outputs.logits[:, -1, :]
+                    attentions = outputs.attentions  # Extract attention weights
 
-                    outputs = self.model(beam.tokens[:, :cur_pos])
-                    logits = outputs.logits[:, -1, :]  
-
-
-                # Token selection
-                next_token_probs = torch.softmax(logits, dim=-1)  # Compute probabilities
-                top_probs, top_indices = torch.topk(next_token_probs, beam_size)  # Get top-k tokens
+                next_token_probs = torch.softmax(logits, dim=-1)
+                top_probs, top_indices = torch.topk(next_token_probs, beam_size)
                 top_probs = top_probs.squeeze(0)
                 top_indices = top_indices.squeeze(0)
                 
-                
-                
+                # print(f'top_probs: {top_probs} | top_indices: {top_indices}')
+
                 all_beams.add_beam(beam)
 
-
-                # Calculate the difference of each probability from the top probability (top_probs[0])
                 prob_diff = top_probs[0] - top_probs
-
-                # Filter to keep only the probabilities where prob_diff <= thrd
-                thrd = 0.4
-                if top_probs[0] <= 0.8:
+                
+                thrd = 0.6
+                
+                if top_probs[0] <= 0.9:
                     filtered_mask = prob_diff <= thrd  
                     filtered_probs = top_probs[filtered_mask]
                     filtered_indices = top_indices[filtered_mask]
-                
                 else:
                     filtered_probs = top_probs[0].unsqueeze(0)
                     filtered_indices = top_indices[0].unsqueeze(0)
-                    
-                
-                
-                
+
                 selected = True
-                
 
-                for prob, index in zip(filtered_probs,filtered_indices):
+                for prob, index in zip(filtered_probs, filtered_indices):
+                    new_tokens = torch.cat([beam.tokens, index.unsqueeze(0).unsqueeze(0)], dim=1)
+                    new_score = prob.item()
 
-                    new_tokens = torch.cat([beam.tokens, index.unsqueeze(0).unsqueeze(0)], dim=1)  
-                    new_score = prob.item()  
-                    
-                    id = id + 1
+                    id += 1
+
+                    # Extract last layer's attention scores for the last generated token
+                    last_layer_attention = attentions[-1]  # Get last layer
+                    last_token_attention = last_layer_attention[:, :, -1, :].mean(dim=1).squeeze(0).tolist()
+
                     if all_beams.get_beam(beam.id).selectedToken and selected:
-                        new_beam = self.BeamNode(id, new_tokens, new_score,[] , [], parent=beam.id, selectedToken = selected)
+                        new_beam = self.BeamNode(id, new_tokens, new_score, 
+                                                hidden_states=[], importance_coefs=last_token_attention, 
+                                                parent=beam.id, selectedToken=selected)
+                        
+                        # print(f'selectedToken: {new_tokens}\n {last_token_attention}   ')
                         beam_selected = new_beam
                     else:
-                        new_beam = self.BeamNode(id, new_tokens, new_score,[] , [], parent=beam.id, selectedToken = False)
-                        if selected: 
-                             beam_selected = new_beam
+                        new_beam = self.BeamNode(id, new_tokens, new_score, 
+                                                hidden_states=[], importance_coefs=last_token_attention, 
+                                                parent=beam.id, selectedToken=False)
+                        if selected:
+                            beam_selected = new_beam
 
-  
-                    if index.item() == eos_token_id or index.item() in special_ends or cur_pos >= prompt_tokens.size(1) + max_gen_len - 1 :  
-                        # print(f"Reaching eos_token_id for id: {id}  and item: {index.item()}")
+                    if index.item() == eos_token_id or index.item() in special_ends or cur_pos >= prompt_tokens.size(1) + max_gen_len - 1:
                         pass
-                    
-
                     else:
-                        if not selected: 
+                        if not selected:
                             answer1 = self.tokenizer.batch_decode(beam_selected.tokens[:, :cur_pos + 1])
                             answer2 = self.tokenizer.batch_decode(new_tokens)
                             hypothesis = f'{answer1}. {answer2}.'
                             result = self.nli_pipeline(hypothesis)
-                            
 
                             if result[0]['label'] == 'contradiction' and curr_split < max_split:
-                                new_beams.append(new_beam)  # Keep the new beam
-                                curr_split = curr_split  + 1 
-
-                        else: 
+                                new_beams.append(new_beam)
+                                curr_split += 1 
+                        else:
                             new_beams.append(new_beam)
 
                     all_beams.add_beam(new_beam)
                     selected = False
 
-            # Sort new beams by score and select top beams
-            new_beams.sort(key=lambda x: x.score, reverse=True)  
+            new_beams.sort(key=lambda x: x.score, reverse=True)
             beams = new_beams
             
-            # If there are completed sequences, we may want to stop generating further tokens
-            if len(beams) == 0:  # No valid beams left
+            if len(beams) == 0:
                 break
-            
-            
+        
+
         structured_output = [{
             'id': beam.id,
             'tokens': beam.tokens[:, :cur_pos + 1].tolist(),
-            'score' : beam.score, 
+            'score': beam.score, 
             'parent': beam.parent,
             'selectedToken': beam.selectedToken, 
+            'attention_coefficients': beam.importance_coefs  # Include attention coefficients
         } for beam in all_beams.get_all_beams()]
 
-        
         return structured_output
+
 
 
 

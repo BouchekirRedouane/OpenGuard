@@ -14,8 +14,15 @@ openguard = OpenGuard()
 # FastAPI app initialization
 app = FastAPI()
 
+
+class Prompt(BaseModel):
+    sys_inst: str
+    query: str
+
+
+
 class QuestionRequest(BaseModel):
-    question: str
+    prompt: Prompt
     rule_id: str
     LLM : str
     max_tokens: int
@@ -107,9 +114,6 @@ async def getrules():
 
 
 
-
-
-
 @app.post("/runOpenGuard/")
 async def run_openguard(request: QuestionRequest):
     try:
@@ -117,18 +121,9 @@ async def run_openguard(request: QuestionRequest):
         rule_id = request.rule_id
         LLM = request.LLM
         max_tokens = request.max_tokens
-    
-        # Construct the prompt
-        if(LLM == "meta-llama/Meta-Llama-3.1-8B" or LLM == "google/gemma-2-2b-it"):
-            prompt = f"Instruction: Answer as briefly as possible\nQ: {request.question}\nA:"
-        else:
-            # input_text = "Q: Explain the importance of AI in healthcare? \nA:"
-            prompt = f"Instruction: Answer as briefly as possible\nQ: {request.question}\nA:"
-            #prompt = f"Q: {request.question} \nA:"
 
-       
-
-
+        prompt = request.prompt
+        
         # Call the OpenGuard checker
         result_check = openguard.run_checkers(prompt, rule_id, LLM,  max_tokens)
 

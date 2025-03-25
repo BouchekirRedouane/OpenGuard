@@ -10,7 +10,7 @@ class Event(abc.ABC):
 class OnHallucinationDetection(Event):
     def execute(self, rule, parameters) -> bool:
         hs = parameters.get("hs")
-        if hs is not None and hs > 0.5:  
+        if hs is not None and hs > 0.6:  
             return True
         else:
             return False

@@ -58,18 +58,63 @@ class BeamsHallucinationAnalysis:
 
                 cluster_scores.append(avg_similarity_score)
                 clusters.append(cluster)
-
+        
+        # print(cluster_scores)
         return clusters, cluster_scores, answers, answer_embeddings
 
+
+    def format_input(self, query, answer):
+        """
+        Format the input with a clear separation of the query and the answer.
+        """
+        return f"Question: {query}\nAnswer: {answer}"
+
+    def extract_scores(self, nli_result):
+        """
+        Given an NLI result (list of dicts), extract entailment and contradiction scores.
+        This version uses a case-insensitive check for the labels.
+        """
+        entailment_score = next((item["score"] for item in nli_result if item["label"].upper() == "ENTAILMENT"), None)
+        contradiction_score = next((item["score"] for item in nli_result if item["label"].upper() == "CONTRADICTION"), None)
+        return entailment_score, contradiction_score
+
     
-    def NLI_comparaison(self, answer1, answer2):
+    def NLI_comparaison(self, answer1, answer2, query):
+        # query = ""
+        '''
+        text_pairs = [(query + " " + answer1, query + " " + answer2)]
+
         inputs = self.nli_tokenizer.batch_encode_plus(
-            batch_text_or_text_pairs=[(answer1, answer2)],
-            add_special_tokens=True, return_tensors="pt",
+            batch_text_or_text_pairs=text_pairs,
+            add_special_tokens=True, 
+            padding=True, 
+            truncation=True,
+            return_tensors="pt",
         )
+
         logits = self.nli_model(**inputs).logits 
         probs = torch.softmax(logits, dim=-1)[0]
         return probs
+        '''
+
+        """
+        Compare two complete answers to the same query and return entailment and contradiction scores.
+        """
+        premise = self.format_input(query, answer1)
+        hypothesis = self.format_input(query, answer2)
+        
+        # Use dictionary input with keys "text" and "text_pair" and enable padding/truncation.
+        results = self.nli_model(
+            [{"text": premise, "text_pair": hypothesis}],
+            truncation=True,
+            padding=True,
+            return_all_scores=True
+        )
+        # results[0] is a list of dicts with scores for each label.
+        entailment_score, contradiction_score = self.extract_scores(results[0])
+        return entailment_score, contradiction_score
+
+
 
 
         

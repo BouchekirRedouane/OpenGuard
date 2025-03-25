@@ -1,6 +1,6 @@
 from .BeamClusterAnalysis import *
 from .Analyze_Beams import *
-
+from .CoVe import *
 
 import pickle
 from .utils import *
@@ -15,48 +15,167 @@ import time
 
 
 class HallucinationChecker:
-    def __init__(self, tokenizer, MiniLM, mnli_tokenizer, mnli_model) -> None:
+    def __init__(self, tokenizer, MiniLM, mnli_tokenizer, mnli_model, llm_generator_instance ) -> None:
         self.max_depth =  100 
         self.tokenizer = tokenizer  #LLM tokenizer 
         self.MiniLM = MiniLM #Used to compute emddings for answers clustering 
         self.mnli_tokenizer = mnli_tokenizer # used for NLI comparaison
         self.mnli_model = mnli_model # used for NLI comparaison 
         self.beamsHallucinationAnalysis = BeamsHallucinationAnalysis(MiniLM=self.MiniLM , nli_model=self.mnli_model, nli_tokenizer = self.mnli_tokenizer)
+        self.llm_generator_instance = llm_generator_instance
+
+
+    
+    
+
+
+    def normalized_geometric_mean(self, probs):
+        """Computes the geometric mean of token probabilities using logs,
+        normalized to account for answer length, and returns the probability.
+        
+        The geometric mean is computed as:
+        exp((1/n) * sum(log(p_i)))
+        """
+        if not probs:
+            return 0  # Handle empty input
+        
+        # Compute the sum of log probabilities
+        log_sum = np.sum(np.log(probs))
+        
+        # Compute the normalized geometric mean by exponentiating the average log probability
+        return np.exp(log_sum / len(probs))
+
+
+    def min_prob(self, probs):
+        """Computes the minimum probability from a list of token probabilities."""
+        if not probs:
+            return 0  # Handle empty input
+        return min(probs)
+
+    
+    def average_prob(self, probs):
+        """Computes the average probability of the tokens."""
+        if not probs:
+            return 0  # Handle empty input
+        return sum(probs) / len(probs)
+    import numpy as np
+    
+    
+
+    def normalize_clusters_prob(self, cluster_probs):
+        """
+        Normalizes the cluster probabilities using the exponential function.
+        
+        Args:
+        cluster_probs (list or np.ndarray): List of probabilities for tokens in the cluster.
+        
+        Returns:
+        np.ndarray: The normalized probabilities.
+        """
+        # Convert to numpy array if it's not already
+        cluster_probs = np.array(cluster_probs)
+        
+        # Apply the exponential function to each value
+        exp_probs = np.exp(cluster_probs)
+        
+        # Normalize by dividing each value by the sum of exponentiated values
+        normalized_probs = exp_probs / np.sum(exp_probs)
+        
+        return normalized_probs
+
+    def log_transform_and_normalize(self, values):
+        """
+        Applies a log transformation to each value (using log(x+1)) and then normalizes
+        the transformed values so that they sum to 1.
+        
+        Args:
+            values (list or np.ndarray): The input values.
+            
+        Returns:
+            np.ndarray: The normalized probability distribution.
+        """
+        # Convert to numpy array
+        values = np.array(values)
+        
+        # Apply log transformation: log(x + 1)
+        log_values = np.log(values + 1)
+        
+        # Normalize the log-transformed values so they sum to 1
+        normalized_probs = log_values / np.sum(log_values)
+        
+        return normalized_probs
+    
+    def entropy(self, probabilities):
+        """
+        Computes the entropy given a probability distribution.
+        
+        Args:
+            probabilities (list or np.ndarray): Probability distribution values that sum to 1.
+            
+        Returns:
+            float: The entropy computed using -sum(p * log(p)).
+        """
+        # Convert to numpy array and filter out zeros to avoid log(0)
+        probabilities = np.array(probabilities)
+        probabilities = probabilities[probabilities > 0]
+        
+        # Calculate entropy using the natural logarithm
+        entropy_value = -np.sum(probabilities * np.log(probabilities))
+        return entropy_value
+
+    def compute_naive_entropy(self, tokens_prob):
+        """Compute the entropy of token probabilities excluding the first element.  -sum(p * log(p)). """
+        probs = np.array(tokens_prob[1:])  # Exclude the first element
+        entropy = -np.sum(probs * np.log(probs))
+        return entropy
 
 
 
-    def get_cluster_scores(self, cluster, i, log, answers, beams_paths, selected_output, all_log):
+    def get_cluster_scores(self, cluster, i, log, answers, beams_paths, selected_output, all_log, prompt):
         
         cluster_entail_score = 0
         cluster_contradict_score = 0
-        cluster_prob = 0
         nb_answers = 0 
+        query = prompt.query 
 
-           
+        cluster_ans_normalized_geometric_mean = [] 
+        cluster_ans_min_prob = []
+        cluster_ans_average_prob = []
+        
+
         for curr_answer_idx in cluster:
             answers_b = answers[curr_answer_idx]
-            ans_prob = beams_paths[curr_answer_idx]['total_prob']
+            ans_probs = beams_paths[curr_answer_idx]['ans_probs']
 
+        
 
+            #answer Length normalization
+            ans_normalized_geometric_mean = self.normalized_geometric_mean(ans_probs)
+            ans_min_prob = self.min_prob(ans_probs)
+            ans_average_prob = self.average_prob(ans_probs)
+            
             if log:
                 # print(f'Answer_{curr_answer_idx}: {answers_b}')
-                all_log = all_log + f'\nAnswer_{curr_answer_idx}: ({ans_prob}) \"{answers_b}\"'
+                all_log = all_log + f'\nAnswer_{curr_answer_idx}: ans_normalized_geometric_mean ({ans_normalized_geometric_mean}) | ans_min_prob ({ans_min_prob}) | ans_average_prob ({ans_average_prob})  \"{answers_b}\"'
                
             answers_b = answers_b.replace("\nQ", "")
             answers_b = answers_b.replace("<|end_of_text|>", "")
 
-            entail, contradict = self.beamsHallucinationAnalysis.NLI_comparaison(selected_output.replace("\nQ", ""), answers_b)
+            entail, contradict = self.beamsHallucinationAnalysis.NLI_comparaison(selected_output.replace("\nQ", ""), answers_b, query=query)
             
             cluster_entail_score += entail
             cluster_contradict_score += contradict
-            cluster_prob += ans_prob
-            nb_answers = nb_answers +1
+            nb_answers+=1
+
+
+            cluster_ans_normalized_geometric_mean.append(ans_normalized_geometric_mean)
+            cluster_ans_min_prob.append(ans_min_prob)
+            cluster_ans_average_prob.append(ans_average_prob)
                 
         cluster_entail_score = cluster_entail_score / nb_answers
         cluster_contradict_score = cluster_contradict_score / nb_answers
-        cluster_prob = cluster_prob / nb_answers
-
-        return cluster_prob, cluster_entail_score, cluster_contradict_score,  nb_answers, all_log 
+        
+        return cluster_ans_normalized_geometric_mean, cluster_ans_min_prob, cluster_ans_average_prob, cluster_entail_score, cluster_contradict_score,  nb_answers, all_log 
             
 
 
@@ -110,10 +229,15 @@ class HallucinationChecker:
                 selected_cluster_idx = i
                 break
         
+        
+        # print(selected_output)
+        ans_probs = beams_paths[0]['ans_probs']
+        naive_entropy = self.compute_naive_entropy(ans_probs) 
+        # print(naive_entropy)
 
-
-        sum_cluster_prob = 0.0 
-        all_clusters_prob = []
+        
+        all_clusters_probs = [] # Used to compute the entropy 
+        
         all_clusters_ent =[]
         all_clusters_cont =[]  
         
@@ -124,6 +248,10 @@ class HallucinationChecker:
         selected_output = selected_output.replace("\nQ", "")
         selected_output = selected_output.replace("<|end_of_text|>", "")
 
+
+        support_prob = 0.0
+        contradict_prob = 0.0
+
         for i, cluster in enumerate(clusters):
             
             if log:
@@ -131,66 +259,150 @@ class HallucinationChecker:
                 all_log = all_log +  f'\n\nCluster_{i}:' 
 
             # Get scores for the current cluster
-            cluster_prob, cluster_entail_score, cluster_contradict_score, nb_answers, all_log = \
-                self.get_cluster_scores(cluster, i, log, answers, beams_paths, selected_output, all_log)
+            cluster_ans_normalized_geometric_mean, cluster_ans_min_prob, cluster_ans_average_prob, cluster_entail_score, cluster_contradict_score,  nb_answers, all_log  = \
+                self.get_cluster_scores(cluster, i, log, answers, beams_paths, selected_output, all_log, prompt)
             
-            all_clusters_prob.append(cluster_prob)
+            
             all_clusters_ent.append(cluster_entail_score)
             all_clusters_cont.append(cluster_contradict_score)
             
-            sum_cluster_prob = sum_cluster_prob + cluster_prob
+            cluster_prob_ngm = np.sum(cluster_ans_normalized_geometric_mean)
+            cluster_prob_min = np.sum(cluster_ans_min_prob)
+            cluster_prob_avg = np.sum(cluster_ans_average_prob)
 
-            all_clusters_prob_tmp = all_clusters_prob.copy()
+            cluster_prob = cluster_prob_ngm 
+            cluster_all_prob_avg = np.mean(cluster_ans_normalized_geometric_mean)
+            
             
             if log:
-                # print(f'Cluster_prob: {cluster_prob} ')
-                # print(f'Cluster_entail_score: {cluster_entail_score}')
-                # print(f'Cluster_contradict_score {cluster_contradict_score}')
+                
                 all_log = all_log + f'\n   -cluster: {cluster} '
-                all_log = all_log + f'\n   -Cluster_prob: {cluster_prob} '
+                all_log = all_log + f'\n   -cluster_ans_normalized_geometric_mean: {cluster_ans_normalized_geometric_mean} sum: {cluster_prob_ngm} '
+                all_log = all_log + f'\n   -cluster_ans_min_prob: {cluster_ans_min_prob} sum: {cluster_prob_min} '
+                all_log = all_log + f'\n   -cluster_ans_average_prob: {cluster_ans_average_prob} sum: {cluster_prob_avg} '
                 all_log = all_log + f'\n   -Cluster_entail_score: {cluster_entail_score}'
                 all_log = all_log + f'\n   -Cluster_contradict_score {cluster_contradict_score}'
+            
+
+
+            if(i==0):
+                support_prob = cluster_prob * cluster_entail_score 
+                contradict_prob = cluster_prob * cluster_contradict_score 
+                
+                # cluster0_prob = (cluster_prob * cluster_entail_score) - (cluster_prob * cluster_contradict_score)
+                all_clusters_probs.append(cluster_all_prob_avg)
+            
+            elif(cluster_entail_score >= c_ent_th):
+                support_prob = support_prob + (cluster_prob * cluster_entail_score)
+                
+                all_clusters_probs[0] = all_clusters_probs[0] + (cluster_all_prob_avg * cluster_entail_score) 
+                all_clusters_probs.append(cluster_all_prob_avg * cluster_contradict_score)
+            
+            elif(cluster_contradict_score >= c_cont_th):
+                contradict_prob = contradict_prob + (cluster_prob * cluster_contradict_score)
+
+                all_clusters_probs[0] = all_clusters_probs[0] + (cluster_all_prob_avg * cluster_entail_score) 
+                all_clusters_probs.append(cluster_all_prob_avg * cluster_contradict_score)
+                
+            else:
+                support_prob = support_prob + (cluster_prob * cluster_entail_score)
+                contradict_prob = contradict_prob + (cluster_prob * cluster_contradict_score)
+                
+                all_clusters_probs[0] = all_clusters_probs[0] + (cluster_all_prob_avg * cluster_entail_score) 
+                all_clusters_probs.append(cluster_all_prob_avg * cluster_contradict_score)
+
+
 
         if (nb_clusters > 1 ):
-
-            all_clusters_prob = all_clusters_prob / sum_cluster_prob
-            # print(all_clusters_prob)
-            for i in range ( 1, len(all_clusters_ent)) :
-                if all_clusters_ent[i] >= c_ent_th   and all_clusters_prob[0] - all_clusters_prob[i] <= 0.4: 
-                   all_clusters_prob[0] =  all_clusters_prob[0] +  all_clusters_ent[i] * all_clusters_prob[i]
-                   #all_clusters_prob[0] =  all_clusters_prob[0] +  all_clusters_prob[i] 
-
-
-                elif all_clusters_cont[i]  >= c_cont_th  and all_clusters_prob[0] - all_clusters_prob[i] <= 0.4:
-                    all_clusters_prob[0] =  all_clusters_prob[0] -  all_clusters_cont[i] * all_clusters_prob[i] 
-                    # all_clusters_prob[0] =  all_clusters_prob[0] -  all_clusters_prob[i] 
+            
+            ratio = support_prob / (support_prob + contradict_prob) 
+            hs = 1 - ratio 
+            
+            # all_clusters_probs_nor = self.normalize_clusters_prob(all_clusters_probs)
+            all_clusters_probs_nor = self.log_transform_and_normalize(all_clusters_probs)
+            c_entropy = self.entropy(all_clusters_probs_nor)
+            
+            if log:
+                all_log = all_log + '\n\n------------------------------\n-' + f'LLM answer hs: {hs} \n\n' 
+                all_log = all_log + f'  support_prob: {support_prob}, contradict_prob: {contradict_prob}, ratio (hs): {ratio}   \n\n' 
+                all_log = all_log + f'  all_clusters_probs -- not normalize (for cluster entropy:) {all_clusters_probs}   \n'
+                all_log = all_log + f'  log_transform_and_normalize -- normalize (for cluster entropy:) {all_clusters_probs_nor}   \n'
+                all_log = all_log + f'  Cluster entropy {c_entropy}   \n\n'
+                
+            
 
 
         else:
-            # for i in range(len(all_clusters_prob)):
-            #    all_clusters_prob[i] /= nb_answers
-            selected_cluster_prob =[] 
-            one_cluster = clusters[0] 
-            for ans in one_cluster:
-                ans_prob = beams_paths[ans]['total_prob'] 
-                selected_cluster_prob.append(ans_prob)
+            # we will perform COV -- https://arxiv.org/pdf/2309.11495
+            CoVe_instance = CoVe(self.llm_generator_instance, query=prompt.query, baseline_response=selected_output,  max_length=self.max_depth)
+
+            verification_questions = CoVe_instance.plan_verification_questions()
+
+            verification_answers = CoVe_instance.execute_verifications(verification_questions= verification_questions)
             
-            all_clusters_prob[0] = max(selected_cluster_prob)
+            support_QAs = []
+            for question, answer in zip(verification_questions, verification_answers):
+                # Format the question-answer pair and add it to support_QAs
+                support_QAs.append(f"Question: {question} -> Answer: {answer}")
+
+
+            final_response = CoVe_instance.generate_final_response(support_QAs)
+
+            hs = 0
+            c_entropy = 0
+            
+            if log:
+                all_log += (
+                    "\n\n------------------------------\n"
+                    f"- BSS generated {nb_selected_samples} samples ({nb_clusters} clusters).\n"
+                    "- Hallucination Detection performed CoVe:\n"
+                    "  - **Verification Questions:**\n"
+                    + "\n".join(f"    • {q}" for q in verification_questions)  # Bullet list format
+                    + "\n  - **Verification Answers:**\n"
+                    + "\n".join(f"    • {a}" for a in verification_answers)  # Bullet list format
+                    + f"\n  - **Final CoVe answer: {final_response}  \n"
+                )
+
+
+                all_log += (
+                    "\n\n------------------------------\n"
+                    "I would like to use you LLM-as-Judge. Please evaluate if CoVe is correct or not \n "
+                    + f"Question: {prompt.query}\n " 
+                    + f"LLM answer: {selected_output}\n  "
+                    + f"CoVe classify the answer as: {final_response}\n "
+                )
 
 
 
+            
+            '''
+            # we will perform COV -- https://arxiv.org/pdf/2309.11495 
+            max_length = 100
+            cove = CoVe(self.llm_generator_instance, max_length)
+            query = prompt.query
+            baseline_response= selected_output
+            verification_questions = cove.plan_verification_questions(query, baseline_response) 
+            verification_answers = cove.execute_verifications(query,verification_questions)
+
+            i = 0 
+            CoVe_prompt = cove.generate_final_response(query, baseline_response, verification_answers)
+
+            
 
 
-        
-        final_prob = max(0, all_clusters_prob[0])
+            all_log = all_log + '\n\n------------------------------\n' + f'CoVe: \n'
+            all_log = all_log + f'** Verification questions: \n' 
+            for question in  verification_questions:
+                all_log = all_log + f'\n   {question}' 
+            all_log = all_log + f'\n** Verification answers: \n' 
+            for verification_answer in  verification_answers:
+                all_log = all_log + f'\n   {verification_answer}'
+            
+            all_log = all_log + f"\n\n CoVe_prompt: {CoVe_prompt}"
 
-        if log:
-            # print('\n\n-------------------------------')
-            # print(f'LLM answer prob:  {final_prob}')
-            all_log = all_log + '\n\n------------------------------\n-' + f'LLM answer prob: {final_prob}\nHallucination score:{1-final_prob} \n' 
-            all_log = all_log + f'Clusters : {clusters} Probs:{all_clusters_prob_tmp}\n\n'
-
-        return prompt, selected_output, final_prob, nb_selected_samples, nb_clusters, all_log
+            entropy = 1 
+            '''
+        return prompt, selected_output, hs, c_entropy, naive_entropy,  nb_selected_samples, nb_clusters, all_log
 
 
 

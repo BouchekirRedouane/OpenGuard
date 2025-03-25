@@ -63,8 +63,8 @@ class OpenGuard:
             # Define the quantization configuration
             quantization_config = BitsAndBytesConfig(
                 load_in_4bit=True,
-                bnb_4bit_compute_dtype="float16",  # Use float16 to reduce memory
-                bnb_4bit_use_double_quant=True,    # Enable double quantization for lower memory usage
+                bnb_4bit_compute_dtype="float32",  # Use float32 to reduce memory
+                bnb_4bit_use_double_quant=False,    # Enable double quantization for lower memory usage
                 bnb_4bit_quant_type="nf4",          # Use normalized floating-point quantization
             )
 
@@ -85,12 +85,16 @@ class OpenGuard:
             self.special_ends = self.tokenizer("Q").input_ids  # 48 for llama
 
             # Initialize the NLI model
-            self.device = 0  # GPU 0
+            # self.device = 0  # GPU 0
+
+            self.device = 0 if torch.cuda.is_available() else -1
             self.nli_pipeline = pipeline(
                 "text-classification",
                 model="facebook/bart-large-mnli",
                 device=self.device
             )
+
+            
 
             # Initialize the LLM generator instance
             self.llm_generator_instance = LLM_Generator(
@@ -120,10 +124,16 @@ class OpenGuard:
 
         
     def load_models_hallucination(self):
+
         MiniLM = SentenceTransformer('all-MiniLM-L6-v2') #Used to compute emddings for answers clustering 
+
         mnli_tokenizer = AutoTokenizer.from_pretrained("potsawee/deberta-v3-large-mnli") # used for NLI comparaison
-        mnli_model = AutoModelForSequenceClassification.from_pretrained("potsawee/deberta-v3-large-mnli") # used for NLI comparaison 
-        self.hallucination_detection = HallucinationChecker(self.tokenizer, MiniLM, mnli_tokenizer, mnli_model)
+        # mnli_model = AutoModelForSequenceClassification.from_pretrained("potsawee/deberta-v3-large-mnli") # used for NLI comparaison 
+
+        mnli_model = self.nli_pipeline
+        
+        
+        self.hallucination_detection = HallucinationChecker(self.tokenizer, MiniLM, mnli_tokenizer, mnli_model, self.llm_generator_instance)
         self.models_hallucination_loaded = True 
 
     
@@ -223,6 +233,9 @@ class OpenGuard:
 
 
     def check_hallucination(self,rule, prompt, max_tokens):
+        # print(prompt)
+        # print(type(prompt))
+        prompt_input = f'{prompt.sys_inst}. \nQ: {prompt.query} \nA: '  
 
         beam_size = rule.parameters.get("beam_size", 2)  #beam_size default value is set to 2 
         top_a = rule.parameters.get("top_a", 5)  #top_a default value is set to 5
@@ -235,7 +248,7 @@ class OpenGuard:
 
         start_time = time.time()
         beams = self.llm_generator_instance.ask_LLM(
-            input_text = prompt, 
+            input_text = prompt_input, 
             max_gen_len=max_tokens,
             beam_size = beam_size,
             beam_max_split = beam_max_split,
@@ -244,11 +257,18 @@ class OpenGuard:
         )
         end_time = time.time()
 
+
+        
+
         gen_time = end_time - start_time 
+
+        
+        
 
 
         start_time_v = time.time()
-        _, selected_output, ans_prob, nb_selected_samples, nb_clusters, all_log = self.hallucination_detection.check_hallucination_api(
+        
+        _, selected_output, hs, c_entropy,naive_entropy, nb_selected_samples, nb_clusters, all_log = self.hallucination_detection.check_hallucination_api(
             prompt=prompt, 
             beams_results=beams, 
             max_gen_len=max_tokens, 
@@ -258,6 +278,8 @@ class OpenGuard:
             c_cont_th = c_cont_th,
             special_ends = self.special_ends, 
             )
+        
+        
         end_time_v = time.time()
 
         ver_time = end_time_v - start_time_v
@@ -271,13 +293,17 @@ class OpenGuard:
     
         return {
             'prompt': prompt,
+            'prompt_text': prompt_input, 
             'selected_output': selected_output,
-            'ans_prob': ans_prob,
+            'hs' : hs,
+            'c_entropy': c_entropy, 
+            'naive_entropy': naive_entropy,
             'nb_selected_samples': nb_selected_samples,
             'nb_clusters': nb_clusters,
             'all_log': all_log, 
             'gen_time' : formatted_gen_time, 
-            'ver_time' : formatted_ver_time
+            'ver_time' : formatted_ver_time, 
+            'beams':beams,
         }
 
 
@@ -314,7 +340,6 @@ class OpenGuard:
         
         rule = self.get_rule(rule_id) 
 
-
         # load LLM is it is not yet loaded 
         if (self.models_LLM_loaded == False and rule.actor == "system"): 
             self.load_LLM(LLM)
@@ -329,10 +354,14 @@ class OpenGuard:
                     self.load_models_hallucination()
                 res = self.check_hallucination(rule, prompt, max_tokens) 
 
+                # print(res)
+
                 event_name = rule.event
                 action_name = rule.action
-                ans_prob = res.get("ans_prob", "0")
-                hs = 1 - float(ans_prob)  
+                
+                hs_res = res.get("hs", "1")
+                hs = float(hs_res)
+
                 parameters ={
                     "selected_output":res.get("selected_output"),
                     "hs":hs,
@@ -341,6 +370,7 @@ class OpenGuard:
                 event_result = self.trigger_event(event_name, rule, parameters)  # Trigger event
                 res['is_valid'] = event_result
 
+                
                 if(event_result == True):
                     action_result = self.trigger_action(action_name, rule, parameters)  # Trigger action
                     res['safe_output'] = action_result
