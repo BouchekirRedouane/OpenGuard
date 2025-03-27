@@ -7,7 +7,7 @@ By enforcing these guard rules, OpenGuard provides essential control over intera
 
 ### Key Objectives
 The primary goals of OpenGuard focus on developing core techniques to:
-- [Detect and handle hallucinations](Hallucination_Detection/README.md)
+- [Detect and handle hallucinations](OpenGuard/Hallucination_Detection/README.md)
 - Enforce privacy and security requirements,
 - Mitigate offensive content in generated outputs.
 
