@@ -1,4 +1,5 @@
 # OpenGuard: White-Box Hallucination Detection
+# Hallucination Detection in LLMs via Beam Search Sampling and Semantic Consistency Analysis
 
 ## Overview  
 This module implements a white-box hallucination detection mechanism for Large Language Models (LLMs) by leveraging **Beam Search Sampling (BSS)** and **Semantic Consistency Analysis**. It systematically detects factual hallucinations by generating multiple candidate answers, clustering them based on semantic similarity, and applying **Natural Language Inference (NLI)** to assess entailment and contradictions.
