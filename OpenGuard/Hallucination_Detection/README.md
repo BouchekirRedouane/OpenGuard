@@ -38,4 +38,7 @@ The module is evaluated using the **Llama3-8B model** on the **TruthfulQA** data
 ![Results](AUC_res_comparaison.png)
 
 ## References  
-TBA.
+
+[Bouchekir et al., 2025]  
+R. Bouchekir, et al. *"Hallucination Detection in LLMs via Beam Search Sampling and Semantic Consistency Analysis."*  
+**2025 55th Annual IEEE/IFIP International Conference on Dependable Systems and Networks Workshops (DSN-W)**. IEEE, 2025.

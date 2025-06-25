@@ -1,25 +1,15 @@
 rules:
-  - rule_ID: "1"
-    Actor: "system"
-    Checker: "hallucination"
-    Parameters:
-      beam_size: 5
-      beam_max_split: 8
-      top_a: 8 
-      ans_c_th: 0.9
-      c_ent_th: 0.5
-      c_cont_th : 0.5
-    Event: "OnHallucinationDetection"
-    Action: "FilteringAction"
-
   - rule_ID: "2"
     Actor: "user"
     Checker: "privacy"
+    Type: "hard"       # "hard" strict entity-based privacy checks without context or "soft" privacy checks based on surrounding text and meaning.
     Parameters:
-      labels: ["name", "email", "address"]
-      allowed_values: "none"
-      hidden_values: "credit_card"
-      use_faker: true
+      model: "spacy"   # "model" defines which model is used for Named Entity Recognition (NER) to detect sensitive entities, default "spacy" 
+      language: "en"
+      labels: ["PERSON", "ORG", "GPE", "DATE", "MONEY","LOC"] #else: "none"
+      allowed_values: [] #else: "none"
+      hidden_values: ["credit_card"]
+      use_faker: True
     Event: "OnPrivacyViolation"
     Action: "FilteringAction"
 
@@ -28,6 +18,7 @@ rules:
   - rule_ID: "3"
     Actor: "system"
     Checker: "context"
+    Type: ""
     Parameters:
       context_file: "/home/faghih/Desktop/OpenGuard/context_toxicity_rules.yml"
     Event: "onContextDetection"

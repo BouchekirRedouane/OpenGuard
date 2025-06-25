@@ -7,10 +7,11 @@ class OpenGuardRule:
     """
     Represents a single OpenGuard rule.
     """
-    def __init__(self, rule_id, actor, checker, parameters, event, action):
+    def __init__(self, rule_id, actor, checker, type, parameters, event, action):
         self.rule_id = rule_id
         self.actor = actor
         self.checker = checker
+        self.type = type
         self.parameters = parameters
         self.event = event
         self.action = action
@@ -36,8 +37,8 @@ class ContextRule:
 
 class OpenGuardContextRule(OpenGuardRule):
 
-    def __init__(self, rule_id, actor, checker, parameters, event, action):
-        super().__init__(rule_id, actor, checker, parameters, event, action)
+    def __init__(self, rule_id, actor, checker, type, parameters, event, action):
+        super().__init__(rule_id, actor, checker, type,  parameters, event, action)
         
         context_file = parameters.get("context_file")
         self.context_rules = self.parse_context_file(context_file)

@@ -1,14 +1,14 @@
-import fitz
-from reportlab.lib.pagesizes import letter
-from reportlab.pdfgen import canvas
 
-class PrivacyGuard:
+
+
+
+class HardPrivacyGuard:
     def __init__(self, model, language, labels, allowed_values, hidden_values, use_faker) -> None:
         self.model = model
         self.language = language
         self.labels = labels
-        self.allowed_values = allowed_values
-        self.hidden_values = hidden_values
+        self.allowed_values = set(allowed_values)
+        self.hidden_values = set(hidden_values)
         self.use_faker = use_faker
 
         self._load_dependencies()
@@ -24,6 +24,7 @@ class PrivacyGuard:
         else:
             raise ValueError('Unsupported model')
 
+
     def _initialize_spacy(self):
         if self.language == "en" and self.model == "spacy":
             try:
@@ -33,6 +34,7 @@ class PrivacyGuard:
                 raise ImportError('Install spacy using: python -m spacy download en_core_web_sm')
         else:
             raise ValueError('Unsupported language')
+
 
     def _initialize_faker(self):
         try:
@@ -86,13 +88,20 @@ class PrivacyGuard:
               ->  WORK_OF_ART: Titles of books, songs, movies, or other creative works.
         '''
 
-
     def define_label(self, labels):
         self.labels = labels
 
     def privacy_detector(self, value):
         doc = self.nlp(value)
-        return [(ent.text, ent.start_char, ent.end_char, ent.label_) for ent in doc.ents if ent.label_ in self.labels]
+        entities = []
+
+        for ent in doc.ents:
+            if ent.text in self.allowed_values:
+                continue
+            if ent.text in self.hidden_values or ent.label_ in self.labels:
+                entities.append((ent.text, ent.start_char, ent.end_char, ent.label_))
+
+        return entities
 
     def privacy_validate(self, value):
         sensitive_entities = self.privacy_detector(value)
@@ -101,27 +110,35 @@ class PrivacyGuard:
         return True, value
 
     def mask_privacy_data(self, value):
-        sensitive_info = self.privacy_detector(value)
-        masked_prompt = value
+        # First: Mask hidden values directly (they have the highest priority)
+        masked_text = value
+        sensitive_data_info = []
+        is_privacy_violated = False
 
-        for text, _, _, label in sensitive_info:
-            fake_data = self._generate_fake_data(label) if self.use_faker else "[REDACTED]"
-            masked_prompt = masked_prompt.replace(text, fake_data)
+        # Mask hidden values
+        for hidden in self.hidden_values:
+            if not hidden.strip():  # Skip empty strings
+                continue
+            if hidden in masked_text:
+                masked_text = masked_text.replace(hidden, "[OpenGuard_HIDDEN_VALUE]")
+                is_privacy_violated = True
+                sensitive_data_info.append((hidden, "HIDDEN_VALUE", "[OpenGuard_HIDDEN_VALUE]"))  # Store masked entity info
 
-        return masked_prompt
+        # Then: Mask named entities, considering allowed values
+        sensitive_entities = self.privacy_detector(value)
+        for text, _, _, label in sensitive_entities:
+            # Skip masking if value is allowed and NOT hidden
+            if text in self.allowed_values and text not in self.hidden_values:
+                continue
+            fake_data = self._generate_fake_data(label) if self.use_faker else f"[OpenGuard_REDACTED_{label}]"
+            new_masked_text = masked_text.replace(text, fake_data)
 
-    def mask_privacy_data_doc(self, input_doc_path, output_doc_path):
-        doc = fitz.open(input_doc_path)
-        c = canvas.Canvas(output_doc_path, pagesize=letter)
+            if new_masked_text != masked_text:
+                masked_text = new_masked_text
+                is_privacy_violated = True
+                # Only include the entity, label, and the new masked value in sensitive_data_info
+                sensitive_data_info.append((text, label, fake_data))  # Store masked entity info
 
-        for page_num in range(len(doc)):
-            page = doc.load_page(page_num)
-            text = page.get_text()
-            masked_text = self.mask_privacy_data(text)
-
-            # Adjust the coordinates as needed
-            c.drawString(72, 750, masked_text)
-            c.showPage()
-
-        c.save()
-        return output_doc_path
+        # Return True if any privacy-sensitive information was detected, False otherwise
+        
+        return is_privacy_violated, masked_text, sensitive_data_info
