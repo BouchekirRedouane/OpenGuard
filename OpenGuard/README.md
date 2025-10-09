@@ -55,5 +55,41 @@ rules:
 
 ```
 
+
+
+### Running OpenGuard
+
+OpenGuard provides both a REST API for programmatic access and a GUI for interactive monitoring.
+
+#### Running OpenGuard (API)
+
+1. Navigate to the OpenGuard project directory:
+cd /Desktop/OpenGuard/OpenGuard
+
+2. Start the API service using Uvicorn:
+uvicorn OpenGuard_service:app --host 10.200.3.64 --port 8000
+
+3. The API will be available at:
+http://10.200.3.64:8000
+
+You can use this endpoint to send LLM inputs and receive monitored outputs in real-time.
+
+#### Running OpenGuard (GUI)
+
+1. Navigate to the OpenGuard project directory:
+cd /Desktop/OpenGuard/OpenGuard
+
+2. Launch the Streamlit GUI:
+streamlit run app.py
+
+3. The GUI will open in your browser, providing an interactive interface to:
+   - Define and manage guard rules
+   - Submit inputs to LLMs
+   - Monitor outputs and view enforcement actions
+
+
+
+
+
 ## Use cases 
 TBC 
