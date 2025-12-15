@@ -38,7 +38,7 @@ class LLM_name(BaseModel):
 
 @app.get("/")
 def read_root():
-    return {"message": "Welcome to the LLM Service"}
+    return {"message": "Welcome to OpenGuard service"}
 
 
 
