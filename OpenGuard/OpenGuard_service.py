@@ -1,7 +1,11 @@
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, UploadFile, File 
 from pydantic import BaseModel
 from fastapi.responses import HTMLResponse
-from OpenGuard_rule_engine import * 
+import os, shutil
+from fastapi.middleware.cors import CORSMiddleware
+
+from OpenGuard_rule_engine import *
+
 
 import os 
 
@@ -14,6 +18,21 @@ openguard = OpenGuard()
 # FastAPI app initialization
 app = FastAPI()
 
+
+# Allow requests from your React frontend
+origins = [
+    "http://localhost:3000",    # React dev server
+    "http://127.0.0.1:3000",    # Alternative
+     "http://192.168.17.20:3000",
+] 
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=origins,
+    allow_credentials=True,
+    allow_methods=["*"],  # Allow GET, POST, PUT, etc.
+    allow_headers=["*"],  # Allow custom headers like Content-Type
+)
 
 class Prompt(BaseModel):
     sys_inst: str
@@ -39,6 +58,19 @@ class LLM_name(BaseModel):
 @app.get("/")
 def read_root():
     return {"message": "Welcome to OpenGuard service"}
+
+
+
+
+
+@app.post("/upload_rules/")
+async def upload_rules(file: UploadFile = File(...)):
+    os.makedirs("temp_files", exist_ok=True)
+    file_path = f"temp_files/{file.filename}"
+    with open(file_path, "wb") as buffer:
+        shutil.copyfileobj(file.file, buffer)
+    
+    return{"file_path": file_path}
 
 
 
