@@ -1,20 +1,12 @@
 # OpenGuard
 
 ## Project Overview
-
-OpenGuard is a runtime monitoring framework designed to ensure compliance with user-defined guard rules during interactions with Large Language Models (LLMs). 
-By enforcing these guard rules, OpenGuard provides essential control over interactions, establishing criteria for safe and trustworthy exchanges. 
+OpenGuard is an open-source guardrail framework designed to improve the reliability of interactions with Large Language Models (LLMs). It provides runtime monitoring and enforcement mechanisms to ensure that both user inputs and model outputs comply with predefined rules.
 
 ### Key Objectives
-The primary goals of OpenGuard focus on developing core techniques to:
-- [Detect and handle hallucinations](OpenGuard/Hallucination_Detection/README.md)
-- Enforce privacy and security requirements,
-- Mitigate offensive content in generated outputs.
-
-In cases where a guard rule is violated, OpenGuard can enforce a range of corrective measures:
-1. **Filtering Responses**: Blocking or modifying outputs that breach guard rules.
-2. **User Alerts**: Notifying users when a response may present risks or breach guidelines.
-3. **Utilizing External Applications or Databases**: Integrating external resources for added context or validation.
+The primary objectives of OpenGuard are to develop core guardrail techniques that enable: 
+- [Hallucination Detection](OpenGuard/Hallucination_Detection/README.md)
+- [AgentGuard]: (OpenGuard/Hallucination_Detection/README.md) Policy-based monitoring and control of AI agents to ensure compliant decision-making and behavior during execution.
 
 ### Workflow and Architecture
 The following diagram (Figure 1) illustrates OpenGuard's primary components and workflow, 
@@ -24,71 +16,94 @@ highlighting the integration between user-defined guard rules, rule processing, 
 *Figure 1: OpenGuard's primary components and workflow.*
 
 
+## Installation and Setup
 
----
+### 1. Create a Virtual Environment 
+```bash
+python -m venv venv_test
+source venv_test/bin/activate   # Linux / macOS
+venv_test\Scripts\activate      # Windows 
+```
 
-## OpenGuard Rule Engine
-The OpenGuard Rule Engine is central to enforcing guard rules and ensuring compliance in real-time. 
-It performs checks on each input prompt and LLM output, leveraging OpenGuard checkers that align with the user's specified guard conditions. 
-
-Each guard rule (see Figure 2) consists of:
-
-- **Actor**: Specifies the entity, either system or user, the rule applies to.
-- **Checker Type**: Defines the monitoring type, including hallucination, privacy, security, or toxicity.
-- **Customizable Parameters**: Tailors each rule's behavior to fit specific needs.
-- **Event**: Triggers when a guard rule violation occurs.
-- **Enforcement Action**: Determines the corrective action in response to a violation.
-
-In addition, the OpenGuard rule engine uses Satisfiability Modulo Theory (SMT)-based techniques to verify rule consistency and resolve conflicts, 
-ensuring a robust rule set.
-
-### Example Rule Definition
-
-```yaml
-rules:
-  rule_ID:
-    Actor: <system, user>
-    Checker: <hallucination, privacy, security, toxicity>
-    Parameters: <set of parameters>
-    Event: <event_type: {hallucination detection, privacy violation, etc.}>
-    Action: <enforcement_action: {filtering, user alerting, etc.}>
-
+### 2.  Install OpenGuard from the Local Folder
+```bash
+pip install .
 ```
 
 
+### 3. Configure Your Huggingface Token
+For Hallucination detection (white-box BSS), you need to configure huggingface token. 
+For Linux / macOS: 
+```bash
+echo 'export HUGGINGFACE_TOKEN="your_token_here"' >> ~/.bashrc
+source ~/.bashrc
+```
+For Windows:
+- Search for Environment Variables in the Windows search bar
+- Click Edit the system environment variables → Environment Variables…
+- Under User variables or System variables, click New…
+- Set:
+    - Variable name: HUGGINGFACE_TOKEN
+    - Variable value: your_token_here
+    - Click OK and restart your terminal or IDE
 
-### Running OpenGuard
+### 4. Run Hallucination Detection
+Using the CLI:
+```bash
+python examples/openguard_hd_script.py 
+```
 
-OpenGuard provides both a REST API for programmatic access and a GUI for interactive monitoring.
-
-#### Running OpenGuard (API)
-
-1. Navigate to the OpenGuard project directory:
-cd /Desktop/OpenGuard/OpenGuard
-
-2. Start the API service using Uvicorn:
-uvicorn OpenGuard_service:app --host 10.200.3.64 --port 8000
-
-3. The API will be available at:
-http://10.200.3.64:8000
-
-You can use this endpoint to send LLM inputs and receive monitored outputs in real-time.
-
-#### Running OpenGuard (GUI)
-
-1. Navigate to the OpenGuard project directory:
-cd /Desktop/OpenGuard/OpenGuard
-
-2. Launch the Streamlit GUI:
-streamlit run app.py
-
-3. The GUI will open in your browser, providing an interactive interface to:
-   - Define and manage guard rules
-   - Submit inputs to LLMs
-   - Monitor outputs and view enforcement actions
+Using API: 
+First run: 
+```bash
+uvicorn openguard_service:app --host 10.200.3.64 --port 8000
+```
+In another terminal run: 
+```bash
+cd openguard-ui
+npm start
+```
 
 
+## Installation and Setup using Docker Setup
+Build the Docker Image
+```bash
+docker build -t openguard .
+```
 
+Run the Container (GPU Enabled)
+```bash
+docker run --rm -it --gpus all openguard bash
+```
+
+Run with Hugging Face Token
+```bash
+docker run --rm -it --gpus all \
+  -e HUGGINGFACE_TOKEN="your_token_here" \
+  openguard bash
+```
+
+Optional: Store Token Inside the Container
+```bash
+echo '{"token": "your_token_here"}' > ~/.huggingface/token
+export HUGGINGFACE_TOKEN="your_token_here"
+```
+### 4. Run Hallucination Detection inside container
+Using the CLI:
+```bash
+python examples/openguard_hd_script.py 
+```
+
+Using API:
+First run:
+```bash
+uvicorn openguard_service:app --host 10.200.3.64 --port 8000
+```
+In another terminal run: 
+```bash
+cd openguard-ui
+npm start
+```
 
 
 ## Use cases 
