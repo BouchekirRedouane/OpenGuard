@@ -319,7 +319,7 @@ class HallucinationDetector():
                 all_clusters_probs.append(cluster_all_prob_avg * cluster_contradict_score)
 
 
-
+        cove_classifier = ""
         if (nb_clusters > 1 ):
             
             ratio = support_prob / (support_prob + contradict_prob) 
@@ -379,4 +379,6 @@ class HallucinationDetector():
                     + f"CoVe classify the answer as: {final_response}\n "
                 )
 
-        return prompt, selected_output, hs, c_entropy, naive_entropy,  nb_selected_samples, nb_clusters, all_log
+                cove_classifier = f"CoVe classify the answer as {final_response}\n "
+
+        return prompt, selected_output, hs, c_entropy, naive_entropy,  nb_selected_samples, nb_clusters, cove_classifier, all_log

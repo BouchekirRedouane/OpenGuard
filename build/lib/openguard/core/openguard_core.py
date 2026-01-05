@@ -272,7 +272,7 @@ class HallucinationDetectionCore:
             gen_time = end_time - start_time 
             
             start_time_v = time.time()            
-            _, selected_output, hs, c_entropy, naive_entropy, nb_selected_samples, nb_clusters, all_log = \
+            _, selected_output, hs, c_entropy, naive_entropy, nb_selected_samples, nb_clusters, cove_classifier,  all_log = \
                 self.hallucination_detection.check_hallucination_api(
                     prompt=prompt, 
                     beams_results=beams, 
@@ -298,6 +298,7 @@ class HallucinationDetectionCore:
                 'naive_entropy': naive_entropy,
                 'nb_selected_samples': nb_selected_samples,
                 'nb_clusters': nb_clusters,
+                'cove_classifier': cove_classifier,
                 'all_log': all_log, 
                 'gen_time': formatted_gen_time, 
                 'ver_time': formatted_ver_time, 

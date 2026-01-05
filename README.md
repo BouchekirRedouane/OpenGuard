@@ -1,19 +1,7 @@
 # OpenGuard
-
-OpenGuard is an open-source guardrail framework designed to improve the reliability of interactions with Large Language Models (LLMs). It provides runtime monitoring and enforcement mechanisms to ensure that both user inputs and model outputs comply with predefined rules.
-
-### Key Objectives
-The primary objectives of OpenGuard are to develop core guardrail techniques that enable: 
+OpenGuard is an open-source guardrail framework that enable: 
 - [Hallucination Detection](OpenGuard/Hallucination_Detection/README.md)
 - [AgentGuard]: (OpenGuard/Hallucination_Detection/README.md) Policy-based monitoring and control of AI agents to ensure compliant decision-making and behavior during execution.
-
-### Workflow and Architecture
-The following diagram (Figure 1) illustrates OpenGuard's primary components and workflow, 
-highlighting the integration between user-defined guard rules, rule processing, and enforcement actions.
-
-![OpenGuard Architecture](OpenGuard_Architecture.png)
-*Figure 1: OpenGuard's primary components and workflow.*
-
 
 ## Installation and Setup
 
@@ -26,6 +14,7 @@ venv_test\Scripts\activate      # Windows
 
 ### 2.  Install OpenGuard from the Local Folder
 ```bash
+cd openguard
 pip install .
 ```
 
@@ -46,7 +35,8 @@ For Windows:
     - Variable value: your_token_here
     - Click OK and restart your terminal or IDE
 
-### 4. Run Hallucination Detection
+### 4. Running OpenGuard
+#### 4.1. Run Hallucination Detection
 Using the CLI:
 ```bash
 python examples/openguard_hd_script.py 
@@ -63,8 +53,10 @@ cd openguard-ui
 npm start
 ```
 
+#### 4.1. Run AgentGuard
+TBA
 
-## Installation and Setup using Docker Setup
+## Installation and Setup using Docker
 Build the Docker Image
 ```bash
 docker build -t openguard .
@@ -87,7 +79,9 @@ Optional: Store Token Inside the Container
 echo '{"token": "your_token_here"}' > ~/.huggingface/token
 export HUGGINGFACE_TOKEN="your_token_here"
 ```
-### 4. Run Hallucination Detection inside container
+
+### 4. Running OpenGuard 
+#### 4.1. Running Hallucination Detection inside container
 Using the CLI:
 ```bash
 python examples/openguard_hd_script.py 
@@ -104,6 +98,7 @@ cd openguard-ui
 npm start
 ```
 
+#### 4.2. Running AgentGuard
 
 ## Use cases 
 TBC 
