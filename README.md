@@ -1,6 +1,5 @@
 # OpenGuard
 
-## Project Overview
 OpenGuard is an open-source guardrail framework designed to improve the reliability of interactions with Large Language Models (LLMs). It provides runtime monitoring and enforcement mechanisms to ensure that both user inputs and model outputs comply with predefined rules.
 
 ### Key Objectives
