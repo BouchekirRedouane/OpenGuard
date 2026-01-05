@@ -35,7 +35,7 @@ For Windows:
     - Variable value: your_token_here
     - Click OK and restart your terminal or IDE
 
-### 4. Running OpenGuard
+### 4. Run OpenGuard
 #### 4.1. Run Hallucination Detection
 Using the CLI:
 ```bash
@@ -80,8 +80,8 @@ echo '{"token": "your_token_here"}' > ~/.huggingface/token
 export HUGGINGFACE_TOKEN="your_token_here"
 ```
 
-### 4. Running OpenGuard 
-#### 4.1. Running Hallucination Detection inside container
+### 4. Run OpenGuard 
+#### 4.1. Run Hallucination Detection inside container
 Using the CLI:
 ```bash
 python examples/openguard_hd_script.py 
@@ -98,7 +98,13 @@ cd openguard-ui
 npm start
 ```
 
-#### 4.2. Running AgentGuard
+#### 4.2. Run AgentGuard
 
 ## Use cases 
 TBC 
+
+
+
+## References  
+[Bouchekir et al., 2025] R. Bouchekir, et al. *"Hallucination Detection in LLMs via Beam Search Sampling and Semantic Consistency Analysis."*  
+**2025 55th Annual IEEE/IFIP International Conference on Dependable Systems and Networks Workshops (DSN-W)**. IEEE, 2025.
