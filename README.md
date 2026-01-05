@@ -1,6 +1,6 @@
 # OpenGuard
 OpenGuard is an open-source guardrail framework that enable: 
-- [Hallucination Detection](OpenGuard/Hallucination_Detection/README.md)
+- [Hallucination Detection](openguard/checkers/hallucination/README.md)
 - [AgentGuard]: (OpenGuard/Hallucination_Detection/README.md) Policy-based monitoring and control of AI agents to ensure compliant decision-making and behavior during execution.
 
 ## Installation and Setup
