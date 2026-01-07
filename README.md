@@ -45,8 +45,12 @@ python examples/openguard_hd_script.py
 Using API: 
 First run: 
 ```bash
-uvicorn openguard_service:app --host 10.200.3.64 --port 8000
+uvicorn openguard_service:app --host <@IP|localhost> --port 8000
+Example: uvicorn openguard_service:app --host 10.200.3.64 --port 8000
 ```
+
+
+
 In another terminal run: 
 ```bash
 cd openguard-ui
@@ -88,11 +92,18 @@ python examples/openguard_hd_script.py
 ```
 
 Using API:
-First run:
+
+Install :
+```bash
+http://localhost:8000
+```
+
+Then run: 
 ```bash
 uvicorn openguard_service:app --host 10.200.3.64 --port 8000
 ```
-In another terminal run: 
+
+To open UI, in another terminal run: 
 ```bash
 cd openguard-ui
 npm start
