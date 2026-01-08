@@ -23,12 +23,12 @@ An open-source guardrail framework for AI systems, providing robust tools for ha
 
 ```bash
 # Linux / macOS
-python -m venv venv_test
-source venv_test/bin/activate
+python -m venv venv_openguard
+source venv_openguard/bin/activate
 
 # Windows
-python -m venv venv_test
-venv_test\Scripts\activate
+python -m venv venv_openguard
+venv_openguard\Scripts\activate
 ```
 
 2. **Install OpenGuard**
@@ -100,12 +100,13 @@ Start the OpenGuard API service:
 
 ```bash
 pip install uvicorn  # if not already installed
+pip install FastAPI  # if not already installed
 uvicorn openguard_service:app --host localhost --port 8000
 ```
 
 For network access, replace `localhost` with your IP address:
 ```bash
-uvicorn openguard_service:app --host 10.200.3.64 --port 8000
+uvicorn openguard_service:app --host <`IP address`> --port 8000
 ```
 
 **Python client example:**
@@ -133,7 +134,9 @@ print("Initializing hallucination detection...")
 response = requests.post(f"{BASE}/initHallucinationDetection/", json=init_payload)
 print(f"Status: {response.status_code}")
 print(response.text)
+```
 
+```python
 # Run OpenGuard on a sample prompt
 prompt_request = {
     "prompt": {
