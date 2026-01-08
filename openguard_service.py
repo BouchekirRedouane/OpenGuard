@@ -151,7 +151,7 @@ async def init_hallucination_detection(config: HallucinationConfig):
 
 
 
-@app.post("/runOpenGuard/")
+@app.post("/runOpenGuard_hd/")
 async def run_openguard(request: QuestionRequest):
     try:    
         global openGuardCore 
