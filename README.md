@@ -38,9 +38,9 @@ cd openguard
 pip install .
 ```
 
-3. **Configure your Hugging Face token**
+3. **Configure your HuggingFace token**
 
-For hallucination detection (white-box BSS), you'll need a Hugging Face token.
+For hallucination detection (white-box BSS), you'll need a HuggingFace token (with access to models: meta-llama/{`Meta-Llama-3.1-8B`, `Meta-Llama-3.1-8B-Instruct`, `Llama-3.1-3B-Instruct`}).
 
 **Linux / macOS:**
 ```bash
@@ -57,6 +57,14 @@ source ~/.bashrc
    - Variable name: `HUGGINGFACE_TOKEN`
    - Variable value: `your_token_here`
 5. Click OK and restart your terminal or IDE
+
+
+**Conda env:**
+```bash
+export HUGGINGFACE_TOKEN="your_token_here"
+conda activate <your conda env>
+```
+
 
 #### Option 2: Docker Installation
 
