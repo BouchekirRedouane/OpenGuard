@@ -1,6 +1,7 @@
 import os
 import yaml
 from typing import Dict, Any
+from ..utils.logging import OpenGuardLogger
 
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '3'
 os.environ['TRANSFORMERS_NO_TF'] = '1'
@@ -68,16 +69,22 @@ constrained_beam_generator_supported_LLMs = [
 ]
 
 
+
 class OpenGuardCore:
     def __init__(self, config_path):
         """
         Initialize OpenGuardCore.
         """
-        # first read the config file. 
         self.config = load_config(config_path)
         self.hallucinationDetectionCore = None
-    
-    
+        self.agentguard = None
+        self.logger = OpenGuardLogger.get_logger()
+
+        self.logger.info(
+            f"OpenGuardCore initialized with config: {config_path}",
+            extra={"module_tag": "OPENGUARD-CORE"}
+        )
+        
 
     def init_hallucination_detection(self):
         self.hallucinationDetectionCore = HallucinationDetectionCore(self.config)
@@ -86,9 +93,36 @@ class OpenGuardCore:
     def check_hallucination(self, prompt, max_tokens):
         return self.hallucinationDetectionCore.check_hallucination(prompt=prompt, max_tokens=max_tokens)
 
-   
+
+    def init_agentguard(
+        self,
+        policy_engine_name: str = "opa",
+        output_dir: str = "generated",
+        llm_backend_name: str = "ollama",
+        **llm_kwargs: Any,
+    ):
+
+        from ..checkers.agent_guard.agentguard import AgentGuard
+        
+        self.agentguard_rule = get_checker_rule(self.config, "agentguatd")
+        policy_engine_name = self.agentguard_rule.get("policy_engine_name", policy_engine_name)
+        output_dir = self.agentguard_rule.get("output_dir", output_dir)
+        llm_backend_name = self.agentguard_rule.get("LLM", llm_backend_name)
+        llm_name = self.agentguard_rule.get("LLM_name")
+        if llm_name:
+            llm_kwargs["model_name"] = llm_name        
+        
+        self.agentguard = AgentGuard(
+            policy_engine_name=policy_engine_name,
+            output_dir=output_dir,
+            llm_backend_name=llm_backend_name,
+            **llm_kwargs,
+        )
+
+        return self.agentguard
 
 
+    
 
 class HallucinationDetectionCore: 
     def __init__(self, config):

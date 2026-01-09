@@ -1,6 +1,3 @@
-"""
-OpenGuard - LLM Guardrails and Monitoring
-"""
 
 __version__ = "0.1.0"
 
@@ -12,14 +9,10 @@ def __getattr__(name):
     elif name == "OpenGuardCore":
         from openguard.core.openguard_core import OpenGuardCore
         return OpenGuardCore
-    elif name == "OpenGuardConfig":
-        from openguard.core.config import OpenGuardConfig
-        return OpenGuardConfig
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 # Explicitly define what's available
 __all__ = [
     "HallucinationDetector",
-    "OpenGuardCore", 
-    "OpenGuardConfig",
+    "OpenGuardCore"
 ]

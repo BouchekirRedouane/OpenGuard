@@ -23,7 +23,7 @@ class AgentGuardFormatter(logging.Formatter):
         level = record.levelname.ljust(8)
         module = getattr(record, "module_tag", "MAIN")
         msg = record.getMessage()
-        return f"{time_str} {level} [AGENTGUARD][{module}] {msg}"
+        return f"{time_str} {level} [OPENGUARD][{module}] {msg}"
 
 
 class OpenGuardLogger:

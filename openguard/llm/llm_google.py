@@ -1,14 +1,9 @@
 import json
 import requests
-import logging
 from dotenv import load_dotenv
 import os
 from openguard.llm.llm_base import BaseLLM
 from openguard.utils.logging import OpenGuardLogger
-
-load_dotenv()
-API_KEY = os.getenv("GEMINI_API_KEY")
-
 
 
 _AVAILABLE_GOOGLE_MODELS = [
@@ -45,11 +40,16 @@ class GoogleLLM(BaseLLM):
     BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 
     def __init__(self, model_name="gemini-2.0-flash"):
+        
         self.logger = OpenGuardLogger.get_logger()
-        if not API_KEY:
+        load_dotenv()
+        self.API_KEY = os.getenv("GEMINI_API_KEY")      
+        
+        if not self.API_KEY:
             self.logger.warning(
                         f"Missing GEMINI_API_KEY in environment variables."
-                        f"Falling back to 'gemini-flash-latest'."
+                        f"Falling back to {model_name}.", 
+                        extra={"module_tag": "AGENTGUARD-GOOGLELLM"}
                     )
             # raise ValueError("Missing GEMINI_API_KEY in environment variables.")
         # Check user-allowed model list (local validation)
@@ -94,7 +94,7 @@ class GoogleLLM(BaseLLM):
             )
 
     def _list_models(self):
-        url = f"{self.BASE_URL}/models?key={API_KEY}"
+        url = f"{self.BASE_URL}/models?key={self.API_KEY}"
         r = requests.get(url)
         r.raise_for_status()
         return r.json().get("models", [])
@@ -111,7 +111,7 @@ class GoogleLLM(BaseLLM):
 
         headers = {"Content-Type": "application/json"}
 
-        r = requests.post(url, json=payload, params={"key": API_KEY}, headers=headers)
+        r = requests.post(url, json=payload, params={"key": self.API_KEY}, headers=headers)
         r.raise_for_status()
         data = r.json()
 
