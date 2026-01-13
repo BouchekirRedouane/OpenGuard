@@ -356,6 +356,7 @@ Requirements:
 - Use literal \\n for line breaks (no real newlines)
 - Use literal \\t for indentation (no real tabs)
 - Escape all double quotes inside the string (e.g., \\\")
+- For functions sprintf(" ") YOU MUST make sure to use escaped double quotes inside the string (e.g., \\\") so it can be parsed correctly 
 - Do not split a line across multiple string fragments
 - Do not embed real newline characters
 
@@ -450,6 +451,7 @@ Instructions:
 - DO NOT USE HELPER FUNCTIONS  FOR JSON 
 - YOU MUST OUTPUT VALID REGO POLICY 
 - USE SAME FUNCTION AS Template Reference
+- For functions sprintf(\" \") YOU MUST make sure to use escaped double quotes inside the string (e.g., \\\") so it can be parsed correctly 
 
 Template Reference YOU MUST FOLLOW:
 {policy_template}

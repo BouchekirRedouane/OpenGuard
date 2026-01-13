@@ -159,6 +159,7 @@ class AgentGuard:
         )
 
         # Safely navigate nested structure with defaults
+        print(decision)
         result = decision.get("result", [])
         first_result = result[0] if result else {}
         evaluated_policy_rules = first_result.get("expressions", [{}])[0].get("text", None)

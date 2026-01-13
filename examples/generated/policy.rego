@@ -19,5 +19,4 @@ is_allowed_tool if {
 
 violation[msg] if {
 	not is_allowed_tool
-	msg := sprintf("Tool %v is not in the allowed tools list", [input.tool])
-}
+	msg := sprintf(
