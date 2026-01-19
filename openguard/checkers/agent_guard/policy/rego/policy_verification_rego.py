@@ -7,13 +7,19 @@ from ...utils import show_spinner
 from .....utils.logging import OpenGuardLogger
 from ...policy_engine.policy_engine import PolicyEngine
 from .FV.policy_fv_rego import PolicyFM
+from .CoV.chaine_of_verification import CoVe
+from .....llm.llm_base import BaseLLM
 
 class RegoPolicyVerification:
     
-    def __init__(self, policy_engine: PolicyEngine) -> None:
+    def __init__(self, 
+                 policy_engine: PolicyEngine, 
+                 llm: BaseLLM) -> None:
         self.logger = OpenGuardLogger.get_logger()
         self.policy_engine = policy_engine
+        self.llm = llm
         self.policyFM = PolicyFM(policy_engine = self.policy_engine)
+        self.coVe = CoVe()
     
 
     @show_spinner("Performing policy syntax analysis")
@@ -35,3 +41,23 @@ class RegoPolicyVerification:
         return  fv_result
        
         
+    @show_spinner("Performing semantic verification on the policy (CoV)")
+    def verify_policy_semantic(self, 
+                        user_request: str,
+                        available_tools: list[dict[str, Any]],
+                        policy_file: str | Path, 
+                        data_file: str | Path, 
+                        input_file: str | Path, 
+                        output_dir: str | Path
+        ): 
+        
+        semantic_verification_result = self.coVe.cove_policy(user_request=user_request, 
+                                                             available_tools=available_tools, 
+                                                             policy_file = policy_file, 
+                                                             data_file = data_file, 
+                                                             input_file= input_file, 
+                                                             output_dir=output_dir, 
+                                                             llm=self.llm
+                                                             )
+        
+        return  semantic_verification_result

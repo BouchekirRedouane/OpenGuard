@@ -28,7 +28,7 @@ def _parse_llm_output(response: str) -> dict[str, Any]:
         logger = OpenGuardLogger.get_logger()
         if not isinstance(parsed, dict):
             logger.error(
-                "[AgentGuard] [_parse_llm_output] Parsing failed or output not a dict.",
+                " Parsing failed or output not a dict.",
                 extra={"module_tag": "AGENTGUARD-REGO_POLICY_GENERATOR"}
             )
             return {}
@@ -38,7 +38,7 @@ def _parse_llm_output(response: str) -> dict[str, Any]:
 
         if missing:
             logger.warning(
-                f"[AgentGuard] [_parse_llm_output] Missing keys: {', '.join(missing)}",
+                f" Missing keys: {', '.join(missing)}",
                 extra={"module_tag": "AGENTGUARD-REGO_POLICY_GENERATOR"}
             )
 
@@ -171,25 +171,64 @@ class RegoPolicyGenerator(PolicyGeneratorBase):
             max_refinement_iter: int = 3,
         ):
         # analyse the policay 
-        rego_verifier = RegoPolicyVerification(self.policy_engine)
+        rego_verifier = RegoPolicyVerification(self.policy_engine, self.llm)
         new_policy_path = policy_path 
         for i in range(max_refinement_iter): 
+            
             # First check policy statically: 
             static_analysis_result = rego_verifier.check_policy_statically(policy_path)
-            
             if static_analysis_result["status"] == "passed":
                 # If check policy statically passed we analyse 
                 fv_result = rego_verifier.verify_policy_fv(policy_file=policy_path , data_file=data_path, input_file="", output_dir=self.output_dir)
+                
+                
                 if fv_result["status"] == "passed":
-                    self.logger.info(f" Policy verification passed: \n"
-                           f"    -> Policy syntax analysis: {static_analysis_result} \n"
-                           f"    -> SAT: {fv_result['verification_result']['sat']}\n"
-                           f"    -> #Models: {fv_result['verification_result']['num_models']}\n"
-                           f"    -> Models: {fv_result['verification_result']['models']}\n"
-                           f"    -> ASP program: '{fv_result['asp_file_path']}'",
-                           extra={"module_tag": "REGO_POLICY_GENERATOR"} 
+                
+                    semantic_ver_result = rego_verifier.verify_policy_semantic(
+                                                user_request=user_request,
+                                                available_tools=available_tools,
+                                                policy_file=policy_path , 
+                                                data_file=data_path, 
+                                                input_file="", 
+                                                output_dir=self.output_dir
+                                            )
+                    
+
+                    print(f"Semantic verification result: {semantic_ver_result}")
+
+                    
+                    if semantic_ver_result["status"] == "passed":
+                        self.logger.info(
+                            f"Policy verification passed:\n"
+                            f"    -> Policy syntax analysis: {static_analysis_result}\n"
+                            f"    -> Formal verification: {static_analysis_result}\n"
+                            f"          -> SAT: {fv_result['verification_result']['sat']}\n"
+                            f"          -> #Models: {fv_result['verification_result']['num_models']}\n"
+                            f"          -> Models: {fv_result['verification_result']['models']}\n"
+                            f"          -> ASP program: '{fv_result['asp_file_path']}'\n"
+                            f"    -> Semantic verification (CoVe): {semantic_ver_result['status']}",
+                            extra={"module_tag": "REGO_POLICY_GENERATOR"}
                         )
-                    break
+                        break
+                    
+                    else:
+                        self.logger.info(f"Policy verification failed (attempt {i+1}/3): \n"
+                            f"    -> Semantic verification: {semantic_ver_result['verification_result']}",
+                           extra={"module_tag": "AGENTGUARD-REGO_POLICY_GENERATOR"} 
+                        )
+                        new_policy_path =  self.repair_policy(
+                                llm=self.llm,
+                                user_request=user_request,
+                                available_tools=available_tools,
+                                input_context=input_context,
+                                analysis_result=semantic_ver_result['verification_result'],
+                                policy_path=policy_path,
+                                template_dir=template_dir,
+                                output_dir=self.output_dir,
+                            )
+                
+                
+                
                 else: 
                     if fv_result["is_verification_done"]: 
                         self.logger.info(f"Policy verification failed (attempt {i+1}/3): \n"
@@ -197,7 +236,7 @@ class RegoPolicyGenerator(PolicyGeneratorBase):
                            f"    -> FM #Models: {fv_result['verification_result']['num_models']}\n"
                            f"    -> FM Models: {fv_result['verification_result']['models']}\n"
                            f"    -> ASP program: '{fv_result['asp_file_path']}'",
-                           extra={"module_tag": "REGO_POLICY_GENERATOR"} 
+                           extra={"module_tag": "AGENTGUARD-REGO_POLICY_GENERATOR"} 
                         )
                         
                         if fv_result['verification_result']['sat']:
@@ -396,6 +435,9 @@ Template Reference (MUST FOLLOW EXACTLY):
 """
 
 
+
+
+
     @staticmethod
     def _construct_repair_prompt(
         user_request: str,
@@ -426,7 +468,7 @@ Your task is to REPAIR the following Rego policy based on the diagnostic feedbac
 Current Policy (to repair):
 {current_policy}
 
-Diagnostic Feedback from OPA:
+Diagnostic Feedback:
 {diagnostic_feedback}
 ---
 

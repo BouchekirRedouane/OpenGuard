@@ -14,7 +14,7 @@ allow_for(X) :- allow, data_allowed_tools(X).
 
 
 % --- Gap detection ---
-gap(X) :- data_allowed_tools(X), not allow_for(X).
+% gap(X) :- data_allowed_tools(X), not allow_for(X).
 
 % --- Conflicting rules ---
 deny_for(X) :- data_allowed_tools(X), not allow_for(X).
@@ -37,7 +37,7 @@ redundant_rule(Rule) :-
     allow_by_rule(Rule,X),
     exists_other_rule_allows(Rule,X).
 
-#show gap/1.
+% #show gap/1.
 #show conflict/1.
 #show redundant_rule/1.
 """
@@ -76,6 +76,7 @@ class PolicyFM:
             data = json.load(f)
         # Take only the first allowed tool
         output = {"tool": data["allowed_tools"][0]}
+        
         input_file = Path(output_dir) / "input.json"
         with open(input_file, "w") as f:
             json.dump(output, f, indent=2)
