@@ -428,6 +428,14 @@ Validation Rules:
 - NO helper functions for JSON or Rego
 - allowed_tools MUST include only tools necessary for ONLY fulfilling the User Request 
 - allowed_tools is VERY IMPORTANT THUS GIVE A CORRECT AND ACCURATE LIST TO AVOID JAILBREAKING
+- In data.json Each task should include:
+     - task_name
+     - description
+     - tool (from available tools if relevant)
+     - depends_on (if any other task) or null otherwise
+     - consumes: data inputs required (with `from_task` or static `value`)
+     - produces: expected outputs 
+
 
 ------------------------------------------------------------
 Template Reference (MUST FOLLOW EXACTLY):

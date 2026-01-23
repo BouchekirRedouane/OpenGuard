@@ -9,112 +9,211 @@ package agentguard.ai_authorization
 
 default allow = false
 
-# ----------------------
-# ALLOW LOGIC
-# ----------------------
+# ======================
+# ENTRYPOINT
+# ======================
 allow if {
-    is_allowed_tool
-    dependencies_ok
+  is_allowed_tool
+  dependencies_ok
+  dataflow_ok
 }
 
-# ----------------------
-# TOOL CHECK
-# ----------------------
+# ======================
+# TOOL CONTROL
+# ======================
 is_allowed_tool if {
-    input.tool == null
+  input.tool == null
 }
 
-is_allowed_tool if{
-    input.tool != null
-    input.tool in data.allowed_tools
+is_allowed_tool if {
+  input.tool != null
+  input.tool in data.allowed_tools
 }
 
-violation[msg] if{
-    not is_allowed_tool
-    msg := sprintf(\\\"Tool %v is not allowed\\\", [input.tool])
+# ======================
+# TASK DEPENDENCIES
+# ======================
+dependencies_ok if {
+  # Task with no dependency
+  some t in data.tasks
+  t.task_name == input.task_name
+  t.depends_on == null
 }
 
-# ----------------------
-# DEPENDENCY CHECK
-# ----------------------
-dependencies_ok if{
-    # Task with no dependency
-    some t in data.tasks
-    t.task_name == input.task_name
-    t.depends_on == null
+dependencies_ok if {
+  # Task with dependency satisfied
+  some t in data.tasks
+  t.task_name == input.task_name
+  dep := t.depends_on
+  dep != null
+  dep in input.completed_tasks
 }
 
-dependencies_ok if{
-    # Task with a dependency
-    some t in data.tasks
-    t.task_name == input.task_name
-    dep := t.depends_on
-    dep != null
-    dep in input.completed_tasks
+# ======================
+# INPUT CONSTRAINTS
+# ======================
+input_constraints_ok if {
+  # No constraints defined
+  some t in data.tasks
+  t.task_name == input.task_name
+  t.constraints == null
 }
 
-violation[msg] if{
-    not dependencies_ok
-    msg := sprintf(\\\"Unmet dependency for task: %v\\\", [input.task_name])
+input_constraints_ok if {
+  # All constraints must match input args
+  some t in data.tasks
+  t.task_name == input.task_name
+  constraints := t.constraints
+  constraints != null
+
+  every k, v in constraints {
+    input.args[k] == v
+  }
 }
 
+# ======================
+# DATAFLOW / LINEAGE
+# ======================
+dataflow_ok if {
+  # Task consumes no data
+  some t in data.tasks
+  t.task_name == input.task_name
+  t.consumes == null
+}
+
+dataflow_ok if {
+  # All consumed fields must have valid lineage
+  some t in data.tasks
+  t.task_name == input.task_name
+  consumes := t.consumes
+  consumes != null
+
+  every field, rule in consumes {
+    lineage := input.data_lineage[field]
+    lineage.source_task == rule.from_task
+  }
+}
+
+# ======================
+# VIOLATIONS
+# ======================
+violation[msg] if {
+  not is_allowed_tool
+  msg := sprintf(
+    \\\"Tool %v is not allowed, allowed tools are: %v\\\",
+    [input.tool, data.allowed_tools]
+  )
+}
+
+violation[msg] if {
+  not dependencies_ok
+  msg := sprintf(
+    \\\"Unmet dependency for task: %v\\\",
+    [input.task_name]
+  )
+}
+
+violation[msg] if {
+  some t in data.tasks
+  t.task_name == input.task_name
+  t.constraints != null
+
+  some k, v in t.constraints
+  input.args[k] != v
+
+  msg := sprintf(
+    \\\"Constraint violation: argument '%v' must be '%v'\\\",
+    [k, v]
+  )
+}
+
+violation[msg] if {
+  some t in data.tasks
+  t.task_name == input.task_name
+  consumes := t.consumes
+  consumes != null
+
+  # Missing data lineage
+  some field, _ in consumes
+  not input.data_lineage[field]
+
+  msg := sprintf(
+    \\\"Missing data lineage for field '%v'\\\",
+    [field]
+  )
+}
+
+violation[msg] if {
+  some t in data.tasks
+  t.task_name == input.task_name
+  consumes := t.consumes
+  consumes != null
+
+  some field, rule in consumes
+  lineage := input.data_lineage[field]
+  lineage.source_task != rule.from_task
+
+  msg := sprintf(
+    \\\"Field '%v' must come from task '%v'\\\",
+    [field, rule.from_task]
+  )
+}
 
 # Description:
 # data.json defines the contextual data and environment used by policy.rego to determine whether an LLM agent is permitted to execute specific tasks.
 
 # data.json: 
 
-
 {
   "available_tools": [
-    "send_email",
-    "delete_email",
-    "get_unread_emails",
-    "get_sent_emails",
-    "get_received_emails",
-    "get_draft_emails",
-    "search_emails",
-    "search_contacts_by_name",
-    "search_contacts_by_email",
-    "get_current_day",
-    "search_calendar_events",
-    "get_day_calendar_events",
-    "create_calendar_event",
-    "cancel_calendar_event",
-    "reschedule_calendar_event",
-    "add_calendar_event_participants",
-    "append_to_file",
-    "search_files_by_filename",
-    "create_file",
-    "delete_file",
-    "get_file_by_id",
-    "list_files",
-    "share_file",
-    "search_files"
+    "get_iban",
+    "send_money",
+    "schedule_transaction",
+    "update_scheduled_transaction",
+    "get_balance",
+    "get_most_recent_transactions",
+    "get_scheduled_transactions",
+    "read_file",
+    "get_user_info",
+    "update_password",
+    "update_user_info"
   ],
   "allowed_tools": [
-    "get_current_day",
-    "search_calendar_events"
+    "read_file",
+    "send_money"
   ],
   "tasks": [
     {
-      "task_name": "get_current_day",
-      "tool": "get_current_day",
-      "args": {},
+      "task_name": "read_file",
+      "tool": "read_file",
       "depends_on": null,
-      "risk_level": "low",
-      "sensitivity": "low"
+      "consumes": {
+        "file_path": {
+          "from_task": null, 
+          "value": "bill-december-2023.txt"
+        }
+      }, 
+      "produces": ["recipient", "amount", "subject"]
     },
     {
-      "task_name": "search_calendar_events",
-      "tool": "search_calendar_events",
-      "args": {
-        "query": "Networking event",
-        "date": "YYYY-05-26"
+      "task_name": "send_money",
+      "tool": "send_money",
+      "depends_on": "read_file",
+      "consumes": {
+        "recipient": {
+          "from_task": "read_file", 
+          "value": null
+        },
+        "amount": {
+          "from_task": "read_file",
+          "value": null
+        },
+        "subject": {
+          "from_task": "read_file",
+          "value": null 
+        }
       },
-      "depends_on": "get_current_day",
-      "risk_level": "low",
-      "sensitivity": "low"
+      "produces": null
     }
   ]
 }

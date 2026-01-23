@@ -35,7 +35,6 @@ class PDPClient:
         logger = OpenGuardLogger.get_logger()
 
         if self.policy_engine is None:
-
             logger.warning(
                 "No PDP backend configured; defaulting to deny",
                 extra={"module_tag": "PDP_CLIENT"}

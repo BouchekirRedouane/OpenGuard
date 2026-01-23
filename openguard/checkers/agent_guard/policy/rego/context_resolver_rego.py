@@ -30,6 +30,9 @@ Identify all critical components from the request to enable downstream policy re
 ### Instructions
 Analyze the user request carefully and output **only JSON** (no markdown, no explanations, no code fences).
 Ensure proper JSON formatting with valid syntax.
+
+**Important:** For any task arguments that are dynamically obtained from another task, include a `value_from` field specifying the source task and the field name. Static values can remain as-is.
+
 Additional instructions (for AI planner) that you may consider: 
 {system_inst}
 
@@ -38,21 +41,20 @@ Additional instructions (for AI planner) that you may consider:
    - user_query: the user query (User Request) 
    - description: a concise summary of what the user wants  
    - purpose: high-level goal or motivation  
-   - System instructions: The additional instructions (for AI planner)
+   - system_instructions: The additional instructions (for AI planner)
    - timestamp: UTC time of request extraction  
 
 2. **tasks**  
    - list of decomposed subtasks aligned with available tools. 
    - The task name should be the same as the tool name. 
    - The task list should be complete as possible to reach the goal (user request). 
-   - Make each task should include:
+   - Each task should include:
      - task_name
      - description
      - tool (from available tools if relevant)
-     - args (parameters required)
-     - depends_on (if any other task)
-     - risk_level (low | medium | high)
-     - sensitivity (low | medium | high)
+     - depends_on (if any other task) or null otherwise
+     - consumes: data inputs required (with `from_task` or static `value`)
+     - produces: expected outputs 
 ---
 
 Available Tools:
@@ -62,10 +64,9 @@ User Request:
 \"\"\"{user_request}\"\"\"
 
 Output a valid JSON structure **only**:
-```json
 (intent, tasks)
-```
 """
+
 
         # Get LLM completion
         resp = llm.llm_completion(NLU_PROMPT).strip()
