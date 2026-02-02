@@ -2,6 +2,8 @@ import subprocess
 import json
 from pathlib import Path
 from typing import Dict, Any
+
+from .generator.data_policy_manager_rego import RegoDataManager
 from ...utils import show_spinner
 
 from .....utils.logging import OpenGuardLogger
@@ -9,6 +11,7 @@ from ...policy_engine.policy_engine import PolicyEngine
 from .FV.policy_fv_rego import PolicyFM
 from .CoV.chaine_of_verification import CoVe
 from .....llm.llm_base import BaseLLM
+
 
 class RegoPolicyVerification:
     
@@ -21,6 +24,26 @@ class RegoPolicyVerification:
         self.policyFM = PolicyFM(policy_engine = self.policy_engine)
         self.coVe = CoVe()
     
+
+
+    @show_spinner("Performing data task dependencies check")
+    def check_data_task_dependencies(self, rego_data_management: RegoDataManager) -> Dict[str, Any]:
+        errors = rego_data_management.validate_task_dependencies()
+        if errors:
+            self.logger.info(f"Data task dependencies validation errors: {errors}")
+            return {
+                "status": "failed",
+                "verification_result": errors
+            }
+        else:
+            return {
+                "status": "passed",
+                "verification_result": None
+            }
+
+        
+    
+
 
     @show_spinner("Performing policy syntax analysis")
     def check_policy_statically(self, policy_file: str | Path) -> Dict[str, Any]:

@@ -2,8 +2,8 @@ import json
 import requests
 from dotenv import load_dotenv
 import os
-from openguard.llm.llm_base import BaseLLM
-from openguard.utils.logging import OpenGuardLogger
+from ..llm.llm_base import BaseLLM
+from ..utils.logging import OpenGuardLogger
 
 
 _AVAILABLE_GOOGLE_MODELS = [

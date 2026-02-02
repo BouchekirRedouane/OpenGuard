@@ -4,8 +4,8 @@ import logging
 from dotenv import load_dotenv
 import os
 import time
-from openguard.llm.llm_base import BaseLLM
-from openguard.utils.logging import OpenGuardLogger
+from ..llm.llm_base import BaseLLM
+from ..utils.logging import OpenGuardLogger
 
 # Load API key from .env
 load_dotenv()

@@ -99,7 +99,6 @@ class PolicyFM:
                 if verification_result['sat'] == False :
                     return {
                             "status": "passed",
-                            "is_verification_done": True, 
                             "verification_result": verification_result,
                             "asp_file_path": asp_file_path,
                     } 
@@ -107,22 +106,20 @@ class PolicyFM:
                 else:
                     return {
                             "status": "failed",
-                            "is_verification_done": True, 
                             "verification_result": verification_result,
                             "asp_file_path": asp_file_path,
                     }
 
             else:
                return {
-                    "status": "failed",
-                    "is_verification_done": False, 
+                    "status": "error",
                     "verification_result": f"Failed to verify asp program ({asp_file_path})",
                     "asp_file_path": asp_file_path,
                 }  
         
         else:
             return {
-                    "status": "failed",
+                    "status": "error",
                     "is_verification_done": False, 
                     "verification_result": "Failed to generate asp program"
             } 

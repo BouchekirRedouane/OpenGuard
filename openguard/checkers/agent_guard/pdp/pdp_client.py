@@ -23,15 +23,11 @@ class PDPClient:
         self,
         policy_path: str | Path,
         data_path: str | Path,
-        tool_name: str,
-        tool_args: str,
+        input_str: str,
         query: str,
-        completed_tasks: list | None = None,
         output_dir: str | Path = "generated",
     ) -> Dict[str, Any]:
         
-        if completed_tasks is None:
-            completed_tasks = []
         logger = OpenGuardLogger.get_logger()
 
         if self.policy_engine is None:
@@ -42,14 +38,13 @@ class PDPClient:
             return {"allow": False}
 
         try:
+            
+
             decision = self.policy_engine.evaluate(
                 policy_files=[Path(policy_path)],
                 data_files=[Path(data_path)],
-                input_files=[],  
+                input_str = input_str,  
                 query=query,
-                tool_name=tool_name,
-                tool_args=tool_args,
-                completed_tasks=completed_tasks,
                 output_dir=Path(output_dir),
             )
 

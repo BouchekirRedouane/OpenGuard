@@ -83,16 +83,6 @@ class OPAPolicyEngine(PolicyEngine):
 
 
 
-
-    def _build_input(
-        self, tool_name: str, completed_tasks: list
-    ) -> Dict[str, Any]:
-        """Build the input JSON structure for OPA evaluation."""
-        return {
-            "task_name": tool_name,
-            "tool": tool_name,
-            "completed_tasks": completed_tasks.copy(),
-        }
     
     def check_policy_statically(self, policy_file: str | Path):
         policy_path = Path(policy_file)
@@ -137,27 +127,16 @@ class OPAPolicyEngine(PolicyEngine):
         self,
         policy_files: Sequence[str | Path],
         data_files: Sequence[str | Path],
-        input_files: Sequence[str | Path],
+        input_str: str,
         query: str | None = None,
         **kwargs: Any
     ):
         """OPA-compatible implementation of the PolicyEngine interface."""
 
         logger = OpenGuardLogger.get_logger()
-
-        # ---- Extract OPA arguments ----
-        raw_tool_name = kwargs.get("tool_name")
-        raw_tool_args = kwargs.get("tool_args")
-        completed_tasks = kwargs.get("completed_tasks", [])
         output_dir = Path(kwargs.get("output_dir", "generated"))
 
-        # Validate tool name
-        if raw_tool_name is None or not isinstance(raw_tool_name, str):
-            raise ValueError("Argument 'tool_name' must be a non-null string.")
-
-        tool_name: str = raw_tool_name
-        tool_args: Any = raw_tool_args
-
+        
         # ---- Single-file constraints ----
         if len(policy_files) != 1:
             raise ValueError("OPA backend supports exactly one policy file.")
@@ -184,14 +163,10 @@ class OPAPolicyEngine(PolicyEngine):
             temp_data_path = Path(temp_dir) / "data.json"
             shutil.copy(data_file, temp_data_path)
 
-            # ---- Build input payload ----
-            input_payload = self._build_input(tool_name, completed_tasks)
-            input_payload["tool_args"] = tool_args
-
             # ---- Write input.json ----
             input_path = output_dir / "input.json"
             input_path.parent.mkdir(parents=True, exist_ok=True)
-            input_path.write_text(json.dumps(input_payload, indent=2))
+            input_path.write_text(input_str)
 
             # ---- Build OPA command ----
             cmd = [

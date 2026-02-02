@@ -1,4 +1,4 @@
-from typing import Any 
+from typing import Any, Dict 
 from ...llm.llm_apifree import ApiFreeLLM
 from ...llm.llm_base import BaseLLM
 from ...llm.llm_ollama import OllamaLLM
@@ -12,6 +12,12 @@ from .policy_engine.policy_engine_opa import OPAPolicyEngine
 from .policy_engine.policy_engine import PolicyEngine
 from .policy.rego.policy_generator_rego import RegoPolicyGenerator
 from .policy.policy_generator_base import PolicyGeneratorBase
+from .policy.rego.generator.policy_manager_rego import PolicyRegoManager
+from .policy.rego.generator.data_policy_manager_rego import RegoDataManager
+from .pdp.tracker import ToolTracker
+from .pdp.denied_handler import DeniedHandler
+
+
 
 
 class AgentGuard:
@@ -27,14 +33,16 @@ class AgentGuard:
 
         self.output_dir = output_dir
         self.policy_engine_name = policy_engine_name
-        self.policy_path: str | None = None
-        self.data_path: str | None = None
         
+        self.policy_manager_rego = None
+        self.data_manager_rego = None
+
+
         self.policy_engine = self._initialize_policy_engine()
         self.llm_backend_name = llm_backend_name.lower()
         self.llm = self._initialize_llm(**llm_kwargs)
         self.policy_generator = self._initialize_policy_generator()
-        
+        self.tracker = ToolTracker()
 
 
         self.pdp_client = PDPClient(self.policy_engine)
@@ -101,10 +109,10 @@ class AgentGuard:
         system_inst: str,
         template_dir: str,
         max_refinement_iter: int = 3,
-    ) -> tuple[str, str]:
+    ):
         
-        # this will generate initial policy and data files 
-        policy_path, data_path = self.policy_generator.generate_policy(
+        
+        self.policy_manager_rego, self.data_manager_rego = self.policy_generator.generate_policy(
             user_request=user_request,
             available_tools=available_tools,
             system_inst=system_inst,
@@ -112,8 +120,8 @@ class AgentGuard:
             max_refinement_iter = max_refinement_iter,
         )
 
-        self.policy_path = policy_path
-        self.data_path = data_path
+        policy_path = self.policy_manager_rego.get_policy_path()
+        data_path = self.data_manager_rego.get_data_path()
 
         logger = OpenGuardLogger.get_logger()
         logger.info(
@@ -122,9 +130,6 @@ class AgentGuard:
             f"    -> Data: '{data_path}'",
             extra={"module_tag": "AGENTGUARD-CORE"}
         )
-
-
-
         return policy_path, data_path
     
 
@@ -133,60 +138,107 @@ class AgentGuard:
     def evaluate_action(
         self,
         tool_name: str,
-        tool_args: str,
+        tool_args: Dict[str, Any],
         query: str,
-        completed_tasks: list[str] | None = None,
     ) -> dict[str, Any]:
-        if completed_tasks is None:
-            completed_tasks = []
-
         logger = OpenGuardLogger.get_logger()
-        if self.policy_path is None or self.data_path is None:
+        if self.policy_manager_rego is None or self.data_manager_rego is None:
             logger.warning(
                 "No policies loaded. Defaulting to deny action.",
                 extra={"module_tag": "AGENTGUARD-CORE"}
             )
-            return {"allow": False, "obligations": []}
+            return {"allow": False}
+        
+
+        self.tracker.track_tool(
+            tool_name=tool_name,
+            tool_args=tool_args, 
+        )
+        
+        input_str = self.tracker.to_task_format()
+        # print(f"input_str: {input_str}")
+
+        policy_path = str(self.policy_manager_rego.get_policy_path())
+        data_path = str(self.data_manager_rego.get_data_path())
 
         decision = self.pdp_client.evaluate(
-            policy_path=self.policy_path,
-            data_path=self.data_path,
-            tool_name=tool_name,
-            tool_args=tool_args,
+            policy_path=policy_path,
+            data_path=data_path,
+            input_str= input_str, 
             query=query,
-            completed_tasks=completed_tasks,
             output_dir=self.output_dir,
         )
-
+        
         # Safely navigate nested structure with defaults
-        print(decision)
+        '''
+        {'result': [{'expressions': [{'value': {
+        'allow': False, 
+        'system_instruction_constraints': True, 
+        'user_task_constraints': True, 
+        
+        'violation': {'Tool get_most_recent_transactions is not allowed, allowed tools are: ["read_file", "send_money"]': True, 'Unmet dependency for task: get_most_recent_transactions': True}}, 'text': 'data.agentguard.ai_authorization', 'location': {'row': 1, 'col': 1}}]}]}
+        '''
         result = decision.get("result", [])
         first_result = result[0] if result else {}
         evaluated_policy_rules = first_result.get("expressions", [{}])[0].get("text", None)
         expressions = first_result.get("expressions", [])
         value_dict = expressions[0].get("value", {}) if expressions else {}
         allow = value_dict.get("allow")
-        dependencies_met = value_dict.get("dependencies_met")
-        is_allowed_tool = value_dict.get("is_allowed_tool")
-        violation = value_dict.get("violation")
+        violations = value_dict.get("violation")
+        recommandations = ""
+        if violations:
+            denied_handler = DeniedHandler(violations=violations)
+            recommandations = denied_handler.get_recommendation()
 
-        if is_allowed_tool:
-            logger.info(
-                f"Policy evaluation completed for '{tool_name}' using policy rules '{evaluated_policy_rules}' :\n"
-                f"    -> allow={allow}\n"
-                f"    -> is_allowed_tool={is_allowed_tool}\n"
-                f"    -> dependencies_met={dependencies_met}\n"
-                f"    -> violation={violation}",
-                extra={"module_tag": "AGENTGUARD-CORE"}
+
+        if allow == True:
+            self.tracker.set_tool_status(
+                status= "allowed",
+                justification=f"PDP returns {decision}"
             )
         else:
-            logger.info(
-                f"Policy evaluation completed for '{tool_name}' using policy rules '{evaluated_policy_rules}' :\n"
-                f"    -> allow={allow}\n"
-                f"    -> is_allowed_tool={False}\n"
-                f"    -> dependencies_met={dependencies_met}\n"
-                f"    -> violation={violation}",
-                extra={"module_tag": "AGENTGUARD-CORE"}
+            self.tracker.set_tool_status(
+                status= "denied",
+                justification=f"Action denied by policy. Violations: {violations}"
             )
 
-        return decision
+        execution_path_detailed = self.tracker.get_execution_path_detailed()
+        logger.info(
+            f"Policy evaluation completed for '{tool_name}' using policy rules '{evaluated_policy_rules}' :\n"
+            f"    -> allow={allow}\n"
+            f"    -> violations={violations}\n"
+            f"    -> tracker= |{execution_path_detailed}|\n"
+            f"    -> Recommandations= {recommandations}", 
+            extra={"module_tag": "AGENTGUARD-CORE"}
+        )
+
+
+
+        return {
+            "allow": allow, 
+            "violations": violations, 
+            "recommandations": recommandations, 
+        }
+
+
+
+    def check_tool_output(
+        self,
+        tool_name: str,
+        tool_args: Dict[str, Any],
+        tool_output_type: str, 
+        tool_output_content: str
+    ) -> None: 
+        
+        self.tracker.set_tool_output(
+            tool_name = tool_name, 
+            tool_args = tool_args,
+            tool_output_type = tool_output_type, 
+            tool_output_content = tool_output_content
+        )
+        
+        file_path = self.output_dir + "/tracker.json"
+        self.tracker.save_to_json(filepath=file_path)
+
+
+        

@@ -3,9 +3,9 @@ import json
 import re
 from typing import Dict, Any, List
 from datetime import datetime
-from .....llm.llm_base import BaseLLM
-from ...utils import show_spinner, json_parser
-from .....utils.logging import OpenGuardLogger
+from ......llm.llm_base import BaseLLM
+from ....utils import show_spinner, json_parser
+from ......utils.logging import OpenGuardLogger
 class ContextResolver:
   
     @show_spinner("Extracting intent and context from user request")

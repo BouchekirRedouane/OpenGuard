@@ -32,16 +32,10 @@ class PolicyEngine(ABC):
         self,
         policy_files: Sequence[str | Path],
         data_files: Sequence[str | Path],
-        input_files: Sequence[str | Path],
+        input_str: str,
         query: Optional[str] = None,
         **kwargs
     ) -> Any:
         raise NotImplementedError
 
-    @abstractmethod
-    def _build_input(
-        self,
-        tool_name: str,
-        completed_tasks: list
-    ) -> Dict[str, Any]:
-        raise NotImplementedError
+    

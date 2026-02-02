@@ -2,8 +2,8 @@ import json
 import requests
 import time
 import logging
-from openguard.llm.llm_base import BaseLLM
-from openguard.utils.logging import OpenGuardLogger
+from ..llm.llm_base import BaseLLM
+from ..utils.logging import OpenGuardLogger
 
 
 class ApiFreeLLM(BaseLLM):

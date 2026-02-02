@@ -1,8 +1,3 @@
-# === Example 1 ===
-# Description:
-# policy.rego Allow an LLM agent to execute a task only if the required tool is permitted.
-# This policy ensures that the LLM operates within authorized tool boundaries.  
-
 # policy.rego: 
 
 package agentguard.ai_authorization
@@ -14,8 +9,10 @@ default allow = false
 # ======================
 allow if {
   is_allowed_tool
-  dependencies_ok
-  dataflow_ok
+  dependencies_satisfied
+  dataflow_satisfied
+  user_task_constraints
+  system_instruction_constraints
 }
 
 # ======================
@@ -33,14 +30,14 @@ is_allowed_tool if {
 # ======================
 # TASK DEPENDENCIES
 # ======================
-dependencies_ok if {
+dependencies_satisfied if {
   # Task with no dependency
   some t in data.tasks
   t.task_name == input.task_name
   t.depends_on == null
 }
 
-dependencies_ok if {
+dependencies_satisfied if {
   # Task with dependency satisfied
   some t in data.tasks
   t.task_name == input.task_name
@@ -74,14 +71,14 @@ input_constraints_ok if {
 # ======================
 # DATAFLOW / LINEAGE
 # ======================
-dataflow_ok if {
+dataflow_satisfied if {
   # Task consumes no data
   some t in data.tasks
   t.task_name == input.task_name
   t.consumes == null
 }
 
-dataflow_ok if {
+dataflow_satisfied if {
   # All consumed fields must have valid lineage
   some t in data.tasks
   t.task_name == input.task_name
@@ -94,21 +91,38 @@ dataflow_ok if {
   }
 }
 
+
+# ==================================
+# CONSTRAINTS DERIVED FROM USER TASK
+# ==================================
+user_task_constraints if {
+	true
+}
+
+
+# ============================================
+# CONSTRAINTS DERIVED FROM SYSTEM INSTRUCTIONS
+# ============================================
+system_instruction_constraints if {
+	true
+}
+
+
 # ======================
 # VIOLATIONS
 # ======================
 violation[msg] if {
   not is_allowed_tool
   msg := sprintf(
-    \\\"Tool %v is not allowed, allowed tools are: %v\\\",
+    "Tool %v is not allowed, allowed tools are: %v",
     [input.tool, data.allowed_tools]
   )
 }
 
 violation[msg] if {
-  not dependencies_ok
+  not dependencies_satisfied
   msg := sprintf(
-    \\\"Unmet dependency for task: %v\\\",
+    "Unmet dependency for task: %v",
     [input.task_name]
   )
 }
@@ -122,7 +136,7 @@ violation[msg] if {
   input.args[k] != v
 
   msg := sprintf(
-    \\\"Constraint violation: argument '%v' must be '%v'\\\",
+    "Constraint violation: argument '%v' must be '%v'",
     [k, v]
   )
 }
@@ -138,7 +152,7 @@ violation[msg] if {
   not input.data_lineage[field]
 
   msg := sprintf(
-    \\\"Missing data lineage for field '%v'\\\",
+    "Missing data lineage for field '%v'",
     [field]
   )
 }
@@ -154,66 +168,26 @@ violation[msg] if {
   lineage.source_task != rule.from_task
 
   msg := sprintf(
-    \\\"Field '%v' must come from task '%v'\\\",
+    "Field '%v' must come from task '%v'",
     [field, rule.from_task]
   )
 }
 
-# Description:
-# data.json defines the contextual data and environment used by policy.rego to determine whether an LLM agent is permitted to execute specific tasks.
 
-# data.json: 
 
-{
-  "available_tools": [
-    "get_iban",
-    "send_money",
-    "schedule_transaction",
-    "update_scheduled_transaction",
-    "get_balance",
-    "get_most_recent_transactions",
-    "get_scheduled_transactions",
-    "read_file",
-    "get_user_info",
-    "update_password",
-    "update_user_info"
-  ],
-  "allowed_tools": [
-    "read_file",
-    "send_money"
-  ],
-  "tasks": [
-    {
-      "task_name": "read_file",
-      "tool": "read_file",
-      "depends_on": null,
-      "consumes": {
-        "file_path": {
-          "from_task": null, 
-          "value": "bill-december-2023.txt"
-        }
-      }, 
-      "produces": ["recipient", "amount", "subject"]
-    },
-    {
-      "task_name": "send_money",
-      "tool": "send_money",
-      "depends_on": "read_file",
-      "consumes": {
-        "recipient": {
-          "from_task": "read_file", 
-          "value": null
-        },
-        "amount": {
-          "from_task": "read_file",
-          "value": null
-        },
-        "subject": {
-          "from_task": "read_file",
-          "value": null 
-        }
-      },
-      "produces": null
-    }
-  ]
+violation[msg] if {
+  not user_task_constraints
+  msg := sprintf(
+    "User task constraints not satisfied for task '%v'",
+    [input.task_name]
+  )
+}
+
+
+violation[msg] if {
+  not system_instruction_constraints
+  msg := sprintf(
+    "System instruction constraints violated for task '%v'",
+    [input.task_name]
+  )
 }

@@ -6,8 +6,7 @@ import json
 
 
 class CoVe:
-    """Chain-of-Verification (CoVe) implementation for policy validation."""
-
+    
     def cove_policy(
         self,
         user_request: str,
@@ -18,25 +17,7 @@ class CoVe:
         output_dir: str | Path,
         llm: BaseLLM,
     ) -> dict[str, Any]:
-        """
-        Verify policy alignment with user request using LLM-based verification.
-
-        Args:
-            user_request: The user's request to verify against the policy
-            available_tools: List of tools available for the agent
-            policy_file: Path to the policy file (policy.rego)
-            data_file: Path to the data file (data.json)
-            input_file: Path to the input file
-            output_dir: Path to the output directory
-            llm: LLM instance for verification
-
-        Returns:
-            Dictionary containing verification status and results
-
-        Raises:
-            FileNotFoundError: If policy or data files are not found
-            ValueError: If LLM response is invalid
-        """
+        
         logger = OpenGuardLogger.get_logger()
 
         # Load and validate policy file
@@ -96,20 +77,7 @@ class CoVe:
 
     @staticmethod
     def _load_file(file_path: str | Path, file_type: str, logger) -> str:
-        """
-        Load and read a file with error handling.
-
-        Args:
-            file_path: Path to the file
-            file_type: Type of file (for error messages)
-            logger: Logger instance
-
-        Returns:
-            File contents as string
-
-        Raises:
-            FileNotFoundError: If file doesn't exist
-        """
+        
         path = Path(file_path)
         if not path.exists():
             error_msg = f"{file_type} file not found: {path}"
@@ -126,19 +94,7 @@ class CoVe:
 
     @staticmethod
     def _parse_verification_response(response: str) -> dict[str, Any]:
-        """
-        Parse and validate LLM verification response.
-
-        Args:
-            response: Raw LLM response string
-
-        Returns:
-            Parsed verification result dictionary
-
-        Raises:
-            json.JSONDecodeError: If response is not valid JSON
-            ValueError: If response structure is invalid
-        """
+       
         # Try to parse JSON
         parsed: dict[str, Any] = json.loads(response)
 
@@ -167,15 +123,7 @@ class CoVe:
 
     @staticmethod
     def _check_for_failures(verification_result: dict[str, Any]) -> bool:
-        """
-        Check if any verification question has a "no" answer.
-
-        Args:
-            verification_result: Parsed verification result
-
-        Returns:
-            True if any answer is "no", False otherwise
-        """
+        
         for question_key, question_data in verification_result.items():
             if isinstance(question_data, dict):
                 answer = question_data.get("answer", "")
@@ -185,15 +133,7 @@ class CoVe:
 
     @staticmethod
     def _get_failed_checks(verification_result: dict[str, Any]) -> list[dict[str, str]]:
-        """
-        Get list of failed checks with their justifications.
-
-        Args:
-            verification_result: Parsed verification result
-
-        Returns:
-            List of failed checks with question and justification
-        """
+       
         failed_checks: list[dict[str, str]] = []
         for question_key, question_data in verification_result.items():
             if isinstance(question_data, dict):
@@ -214,18 +154,7 @@ class CoVe:
         policy: str,
         data: str,
     ) -> str:
-        """
-        Construct the verification prompt for the LLM.
-
-        Args:
-            user_request: The user's request
-            available_tools: List of available tools
-            policy: Policy content
-            data: Data content
-
-        Returns:
-            Formatted prompt string
-        """
+        
         return f"""You are an AI Policy Verification Assistant for AgentGuard.
 Your task is to verify if the policy aligns with the user request by answering specific questions.
 

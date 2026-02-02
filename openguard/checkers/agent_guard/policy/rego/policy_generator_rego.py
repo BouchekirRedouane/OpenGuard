@@ -2,47 +2,24 @@ import json
 import os
 from typing import Any, Dict
 from pathlib import Path
+from xml.parsers.expat import errors
 
-from .....llm.llm_base import BaseLLM
+from click import Tuple
+
+
+from .....llm.llm_base import BaseLLM 
 from ...utils import show_spinner, json_parser
 from .....utils.logging import OpenGuardLogger
 from ..policy_generator_base import PolicyGeneratorBase
 from ...policy_engine.policy_engine import PolicyEngine
-from .context_resolver_rego import ContextResolver
+from .generator.context_resolver_rego import ContextResolver
 from .policy_verification_rego import RegoPolicyVerification
 
 
-
-def _parse_llm_output(response: str) -> dict[str, Any]:
-        
-        response = response.strip()
-        if response.startswith("```json"):
-            response = response[7:]
-        elif response.startswith("```"):
-            response = response[3:]
-        if response.endswith("```"):
-            response = response[:-3]
-        response = response.strip()
-        parsed = json_parser(response)
-
-        logger = OpenGuardLogger.get_logger()
-        if not isinstance(parsed, dict):
-            logger.error(
-                " Parsing failed or output not a dict.",
-                extra={"module_tag": "AGENTGUARD-REGO_POLICY_GENERATOR"}
-            )
-            return {}
-
-        required_keys = ["policy.rego", "data.json"]
-        missing = [key for key in required_keys if key not in parsed]
-
-        if missing:
-            logger.warning(
-                f" Missing keys: {', '.join(missing)}",
-                extra={"module_tag": "AGENTGUARD-REGO_POLICY_GENERATOR"}
-            )
-
-        return parsed
+from .generator.policy_manager_rego import PolicyRegoManager
+from .generator.data_policy_manager_rego import RegoDataManager
+from .generator.policy_refinement_rego import RegoPolicyRefinment
+from .generator.user_system_constraints_generator_rego import UserSystemConstraintRuleGenerator 
 
 
 class RegoPolicyGenerator(PolicyGeneratorBase):
@@ -53,6 +30,8 @@ class RegoPolicyGenerator(PolicyGeneratorBase):
         self.llm = llm
         self.policy_engine = policy_engine
         self.logger = OpenGuardLogger.get_logger()
+        self.rego_policy_manager =PolicyRegoManager()
+        # self.rego_data_manager = None 
 
 
     def generate_policy(
@@ -62,64 +41,207 @@ class RegoPolicyGenerator(PolicyGeneratorBase):
         system_inst: str,
         template_dir: str,
         max_refinement_iter: int = 3,
-    ) -> tuple[str, str]:
-        
+    ) :
+    
+        # TODO: Impelement Intent and Context Extraction 
         # Stage 1: Context extraction
-        context_resolver = ContextResolver()
-        input_context = context_resolver.extract_intent_and_context(self.llm, user_request, available_tools, system_inst, self.output_dir)
-        self.logger.debug(
-            f"Context extracted with intent: {input_context}",
-            extra={"module_tag": "AGENTGUARD-POLICY_GENERATOR"}
-        )
-
-        # TODO: Implement missing context resolution
+        # context_resolver = ContextResolver()
+        # input_context = context_resolver.extract_intent_and_context(self.llm, user_request, available_tools, system_inst, self.output_dir)
+        # self.logger.debug(
+        #    f"Context extracted with intent: {input_context}",
+        #     extra={"module_tag": "AGENTGUARD-POLICY_GENERATOR"}
+        # )       
         # input_context = context_resolver.resolve_missing_info(
         #     self.llm, input_context, available_tools
         # )
 
-        #  Stage 2:  Generate initial policy based on the extracted context       
-        initial_policy_result = self.generate_initial_policy(
-            llm=self.llm,
+        #  Stage:  Use static policy and generate data.json     
+        initial_policy_content = self.rego_policy_manager.get_content() 
+        
+        initial_rego_data = self.generate_initial_rego_data(
             user_request=user_request,
+            system_inst = system_inst,
             available_tools=available_tools,
-            input_context=input_context,
-            template_dir=template_dir,
-            output_dir=self.output_dir,
+            initial_policy_content = initial_policy_content,
+            llm=self.llm,
+            template_dir=template_dir
         )
-
-        # Stage 3: refinement of the policy  
-        if initial_policy_result is not None:
-            initial_policy_result["policy_path"] = self.refine_policy(
-                user_request = user_request,
-                available_tools = available_tools, 
-                input_context = input_context,
-                template_dir = template_dir, 
-                policy_path = initial_policy_result['policy_path'], 
-                data_path = initial_policy_result['data_path'],
-                max_refinement_iter = max_refinement_iter,
+        self.rego_data_manager = RegoDataManager(initial_rego_data)
+        
+        # TODO: need to handle data.json errors
+        
+        
+        # TODO: need to add rules related to user_request
+        # TODO: need to add rules related to system_inst
+        user_system_constraints_gen =  UserSystemConstraintRuleGenerator()
+        user_system_policy_rules =  user_system_constraints_gen.generate_constraint_rules(
+            user_request=user_request,
+            system_inst= system_inst,
+            available_tools = available_tools ,
+            current_data_json = self.rego_data_manager.get_data(),
+            initial_policy_content = self.rego_policy_manager.get_content(), 
+            llm = self.llm, 
+            template_dir= "" 
+        )
+        if user_system_policy_rules: 
+          user_task_constraints = user_system_policy_rules.get("user_task_constraints")
+          system_instruction_constraints = user_system_policy_rules.get("system_instruction_constraints")
+          print("OK1")
+          if user_task_constraints:
+            print("OK2")
+            self.rego_policy_manager.set_rule_by_name(
+                rule_name="user_task_constraints",
+                rule_content=user_task_constraints
             )
-        return initial_policy_result["policy_path"], initial_policy_result["data_path"]
+
+          if system_instruction_constraints:
+            print("OK3")
+            self.rego_policy_manager.set_rule_by_name(
+                rule_name="system_instruction_constraints",
+                rule_content=system_instruction_constraints
+            )
+        
+        rego_policy_refinement = RegoPolicyRefinment(
+            policy_manager=self.rego_policy_manager,
+            data_manager=self.rego_data_manager,
+            llm=self.llm
+        ) 
+
+        # TODO: Add timestamp to file names to avoid overwriting
+        rego_data_file_path = os.path.join(self.output_dir, "data.json")
+        self.rego_data_manager.save_to_file(rego_data_file_path)
+        rego_policy_file_path = os.path.join(self.output_dir, "policy.rego")
+        self.rego_policy_manager.save_to_file(rego_policy_file_path)
+
+
+        # Initialize Rego verifier
+        rego_verifier = RegoPolicyVerification(self.policy_engine, self.llm)
+
+
+        for i in range(max_refinement_iter):
+            # First we'll check if the data policy is valid
+            data_task_dependencies_res = rego_verifier.check_data_task_dependencies(
+                rego_data_management=self.rego_data_manager
+            )
+
     
 
+            if data_task_dependencies_res["status"] == "passed":
+                
+                static_analysis_result = rego_verifier.check_policy_statically(
+                    policy_file = rego_data_file_path,
+                )
+            
+                if static_analysis_result["status"] == "passed":
+                    # Formal Verification
+                    fv_result = rego_verifier.verify_policy_fv(
+                        policy_file=rego_policy_file_path , 
+                        data_file=rego_data_file_path, 
+                        input_file="", 
+                        output_dir=self.output_dir
+                    )
+
+                    if fv_result["status"] == "passed":
+                        # Semantic Verification (CoV) can be added here
+                        semantic_ver_result = rego_verifier.verify_policy_semantic(
+                                                    user_request=user_request,
+                                                    available_tools=available_tools,
+                                                    policy_file=rego_policy_file_path , 
+                                                    data_file= rego_data_file_path, 
+                                                    input_file="", 
+                                                    output_dir=self.output_dir
+                                                ) 
+                        if semantic_ver_result["status"] == "passed":
+                            self.logger.info(
+                                f"Policy verification passed:\n"
+                                f"    -> Policy syntax analysis: {static_analysis_result}\n"
+                                f"    -> Formal verification: {static_analysis_result}\n"
+                                f"          -> SAT: {fv_result['verification_result']['sat']}\n"
+                                f"          -> #Models: {fv_result['verification_result']['num_models']}\n"
+                                f"          -> Models: {fv_result['verification_result']['models']}\n"
+                                f"          -> ASP program: '{fv_result['asp_file_path']}'\n"
+                                f"    -> Semantic verification (CoVe): {semantic_ver_result['status']}",
+                                extra={"module_tag": "REGO_POLICY_GENERATOR"}
+                            )
+                            break
+
+                        else:
+                            self.logger.warning(
+                                f"Policy verification failed [verify_policy_semantic] (attempt {i+1}/3):\n{semantic_ver_result['status']}",
+                                extra={"module_tag": "AGENTGUARD-POLICY_GENERATOR"}
+                            )
+                            # TODO: implement repair logic here
 
 
-    @show_spinner("Generating Initial OPA/Rego policies")
-    def generate_initial_policy(
+                    # case formal verification failed
+                    elif fv_result["status"] == "failed":
+                        self.logger.info(f"Policy verification failed (attempt {i+1}/3): \n"
+                            f"    -> FM SAT: {fv_result['verification_result']['sat']}\n"
+                            f"    -> FM #Models: {fv_result['verification_result']['num_models']}\n"
+                            f"    -> FM Models: {fv_result['verification_result']['models']}\n"
+                            f"    -> ASP program: '{fv_result['asp_file_path']}'",
+                            extra={"module_tag": "AGENTGUARD-REGO_POLICY_GENERATOR"} 
+                            )
+                        # TODO: implement repair logic here
+
+
+
+                    # case error during formal verification 
+                    else: 
+                        self.logger.warning(
+                                f"Policy verification failed [verify_policy_fv] (attempt {i+1}/3):\n{fv_result['verification_result']}",
+                                extra={"module_tag": "AGENTGUARD-POLICY_GENERATOR"}
+                            ) 
+                        raise Exception(f"Policy verification failed [verify_policy_fv] (attempt {i+1}/3):\n{fv_result['verification_result']}")
+                    
+
+                # case syntax analysis failed       
+                else:
+                    self.logger.warning(
+                        f"Policy verification failed [check_policy_statically] (attempt {i+1}/3):\n{static_analysis_result}",
+                        extra={"module_tag": "AGENTGUARD-POLICY_GENERATOR"}
+                    )
+                    # TODO: implement repair logic here
+            
+            # case data policy is dependency invalid
+            else:
+                self.logger.warning(
+                        f"Policy verification failed [check_data_task_dependencies] (attempt {i+1}/3):\n{data_task_dependencies_res}",
+                        extra={"module_tag": "AGENTGUARD-POLICY_GENERATOR"}
+                    )
+                
+                repaired_data = rego_policy_refinement.refine_policy(
+                    llm=self.llm,
+                    user_request=user_request,
+                    system_inst=system_inst,
+                    available_tools=available_tools,
+                    error_type="data_task_dependencies",
+                    analysis_result={"errors": errors}
+                )
+                self.rego_data_manager.set_data(repaired_data)
+
+        return self.rego_policy_manager, self.rego_data_manager 
+
+
+  
+        
+    @show_spinner("Generating OPA/Rego Policy Data...") 
+    def generate_initial_rego_data(
         self,
         user_request: str,
+        system_inst: str,
         available_tools: list[dict[str, Any]],
-        input_context: dict[str, Any],
+        initial_policy_content : str,
         llm: BaseLLM,
         template_dir: str,
-        output_dir: str = "generated"
-
-    ) -> dict[str, str]:
-        # Load policy template if provided
-        policy_template = ""
+    ) -> str:
+        
+        # Load data_policy template if provided
+        data_policy_template = ""
         if template_dir and os.path.isfile(template_dir):
             try:
                 with open(template_dir, "r", encoding="utf-8") as f:
-                    policy_template = f.read()
+                    data_policy_template = f.read()
                     # print("\npolicy_template: ", policy_template)
             except IOError as e:
                 self.logger.warning(
@@ -132,378 +254,302 @@ class RegoPolicyGenerator(PolicyGeneratorBase):
                     f"Failed to load template, directory of fils do not exist {template_dir}",
                     extra={"module_tag": "AGENTGUARD-REGO_POLICY_GENERATOR"}
                 )
-        policy_prompt = self._construct_generation_prompt(
-            user_request, available_tools, input_context, policy_template
-        )
-        response = llm.llm_completion(policy_prompt).strip()
-        generated = _parse_llm_output(response)
-        policy_content = generated.get("policy.rego", "")
-        data_content = generated.get("data.json", {})
-        os.makedirs(output_dir, exist_ok=True)
-        policy_path = os.path.join(output_dir, "policy.rego")
-        data_path = os.path.join(output_dir, "data.json")
-
-        try:
-            with open(policy_path, "w", encoding="utf-8") as f:
-                f.write(policy_content)
-
-            with open(data_path, "w", encoding="utf-8") as f:
-                json.dump(data_content, f, indent=2)
-
-        except IOError as e:
-            logger = OpenGuardLogger.get_logger()
-            logger.error(
-                f"Failed to write policy files: {e}", 
-                extra={"module_tag": "AGENTGUARD-REGO_POLICY_GENERATOR"}
-            )
-            raise IOError(f"Failed to write policy files: {e}") from e
-        return {"policy_path": policy_path, "data_path": data_path}
-
-
-
-    def refine_policy(self, 
-            user_request: str,
-            available_tools: list[dict[str, Any]], 
-            input_context: Dict[str, Any],
-            template_dir: str, 
-            policy_path, 
-            data_path,
-            max_refinement_iter: int = 3,
-        ):
-        # analyse the policay 
-        rego_verifier = RegoPolicyVerification(self.policy_engine, self.llm)
-        new_policy_path = policy_path 
-        for i in range(max_refinement_iter): 
-            
-            # First check policy statically: 
-            static_analysis_result = rego_verifier.check_policy_statically(policy_path)
-            if static_analysis_result["status"] == "passed":
-                # If check policy statically passed we analyse 
-                fv_result = rego_verifier.verify_policy_fv(policy_file=policy_path , data_file=data_path, input_file="", output_dir=self.output_dir)
-                
-                
-                if fv_result["status"] == "passed":
-                
-                    semantic_ver_result = rego_verifier.verify_policy_semantic(
-                                                user_request=user_request,
-                                                available_tools=available_tools,
-                                                policy_file=policy_path , 
-                                                data_file=data_path, 
-                                                input_file="", 
-                                                output_dir=self.output_dir
-                                            )
-                    
-
-                    print(f"Semantic verification result: {semantic_ver_result}")
-
-                    
-                    if semantic_ver_result["status"] == "passed":
-                        self.logger.info(
-                            f"Policy verification passed:\n"
-                            f"    -> Policy syntax analysis: {static_analysis_result}\n"
-                            f"    -> Formal verification: {static_analysis_result}\n"
-                            f"          -> SAT: {fv_result['verification_result']['sat']}\n"
-                            f"          -> #Models: {fv_result['verification_result']['num_models']}\n"
-                            f"          -> Models: {fv_result['verification_result']['models']}\n"
-                            f"          -> ASP program: '{fv_result['asp_file_path']}'\n"
-                            f"    -> Semantic verification (CoVe): {semantic_ver_result['status']}",
-                            extra={"module_tag": "REGO_POLICY_GENERATOR"}
-                        )
-                        break
-                    
-                    else:
-                        self.logger.info(f"Policy verification failed (attempt {i+1}/3): \n"
-                            f"    -> Semantic verification: {semantic_ver_result['verification_result']}",
-                           extra={"module_tag": "AGENTGUARD-REGO_POLICY_GENERATOR"} 
-                        )
-                        new_policy_path =  self.repair_policy(
-                                llm=self.llm,
-                                user_request=user_request,
-                                available_tools=available_tools,
-                                input_context=input_context,
-                                analysis_result=semantic_ver_result['verification_result'],
-                                policy_path=policy_path,
-                                template_dir=template_dir,
-                                output_dir=self.output_dir,
-                            )
-                
-                
-                
-                else: 
-                    if fv_result["is_verification_done"]: 
-                        self.logger.info(f"Policy verification failed (attempt {i+1}/3): \n"
-                           f"    -> FM SAT: {fv_result['verification_result']['sat']}\n"
-                           f"    -> FM #Models: {fv_result['verification_result']['num_models']}\n"
-                           f"    -> FM Models: {fv_result['verification_result']['models']}\n"
-                           f"    -> ASP program: '{fv_result['asp_file_path']}'",
-                           extra={"module_tag": "AGENTGUARD-REGO_POLICY_GENERATOR"} 
-                        )
-                        
-                        if fv_result['verification_result']['sat']:
-                            new_policy_path =  self.repair_policy(
-                                llm=self.llm,
-                                user_request=user_request,
-                                available_tools=available_tools,
-                                input_context=input_context,
-                                analysis_result=fv_result['verification_result'],
-                                policy_path=policy_path,
-                                template_dir=template_dir,
-                                output_dir=self.output_dir,
-                            )
-                        else:
-                            return new_policy_path
-
-                    else:
-                        self.logger.warning(
-                            f"Policy verification failed [verify_policy_fv] (attempt {i+1}/3):\n{fv_result['verification_result']}",
-                            extra={"module_tag": "AGENTGUARD-POLICY_GENERATOR"}
-                        )
-                        return new_policy_path
-
-            else:
-                self.logger.warning(
-                    f"Policy verification failed [check_policy_statically] (attempt {i+1}/3):\n{static_analysis_result}",
-                    extra={"module_tag": "AGENTGUARD-POLICY_GENERATOR"}
-                )
-
-                new_policy_path =  self.repair_policy(
-                    llm=self.llm,
-                    user_request=user_request,
-                    available_tools=available_tools,
-                    input_context=input_context,
-                    analysis_result=static_analysis_result,
-                    policy_path=policy_path,
-                    template_dir=template_dir,
-                    output_dir=self.output_dir,
-                )
-
-        return new_policy_path 
-
-
-
-    @show_spinner("Repairing OPA/Rego policy")
-    def repair_policy(
-        self,
-        llm: BaseLLM,
-        user_request: str,
-        available_tools: list[dict[str, Any]],
-        input_context: dict[str, Any],
-        analysis_result: dict[str, Any],
-        policy_path: str | Path,
-        template_dir: str = "",
-        output_dir: str = "generated",
-    ) -> str:
+        
+        data_policy_gen_prompt = self._construct_data_generation_prompt(
+            user_request = user_request,
+            system_inst = system_inst,
+            available_tools = available_tools,
+            initial_policy_content = initial_policy_content,
+            data_policy_template = data_policy_template,
+        )        
+        response = llm.llm_completion(data_policy_gen_prompt).strip()
+        return response
     
-        self.logger.debug(
-            "Initiating Rego policy repair process...",
-            extra={"module_tag": "AGENTGUARD-REGO_POLICY_GENERATOR"}
-        )
-
-        policy_path = Path(policy_path)
-        if not policy_path.exists():
-            self.logger.error(f"Policy file not found: {policy_path}", extra={"module_tag": "AGENTGUARD-REGO_POLICY_GENERATOR"})
-            raise FileNotFoundError(f"Policy file not found: {policy_path}")
-
-        with open(policy_path, "r", encoding="utf-8") as f:
-            current_policy = f.read()
-
-        policy_template = ""
-        if template_dir and os.path.isfile(template_dir):
-            try:
-                with open(template_dir, "r", encoding="utf-8") as f:
-                    policy_template = f.read()
-            except IOError as e:
-                self.logger.warning(f"Failed to load policy template: {e}", extra={"module_tag": "AGENTGUARD-REGO_POLICY_GENERATOR"})
-
-        diagnostic_feedback = json.dumps(analysis_result, indent=2)
-        repair_prompt = self._construct_repair_prompt(user_request, available_tools, input_context, policy_template, current_policy, diagnostic_feedback) 
-        response = llm.llm_completion(repair_prompt).strip()
-
-        if response.startswith("```json"):
-            response = response[7:]
-        elif response.startswith("```"):
-            response = response[3:]
-        if response.endswith("```"):
-            response = response[:-3]
-        response = response.strip()
-        generated = json_parser(response)
-        repaired_policy = generated.get("policy.rego", "").strip()
-
-        if not repaired_policy:
-            self.logger.error("LLM failed to produce a valid repaired policy.", extra={"module_tag": "AGENTGUARD-REGO_POLICY_GENERATOR"})
-            raise ValueError("LLM did not return a valid 'policy.rego' content.")
-        os.makedirs(output_dir, exist_ok=True)
-        repaired_path = Path(output_dir) / "policy_repaired.rego"
-        with open(repaired_path, "w", encoding="utf-8") as f:
-            f.write(repaired_policy)
-        return str(repaired_path)
-
 
 
 
     @staticmethod
-    def _construct_generation_prompt(
+    def _construct_data_generation_prompt(
         user_request: str,
+        system_inst: str,
         available_tools: list[dict[str, Any]],
-        input_context: dict[str, Any],
-        policy_template: str,
+        initial_policy_content: str,
+        data_policy_template: str,
     ) -> str:
-        """
-        Construct the prompt for LLM policy generation.
-
-        Args:
-            user_request (str): User authorization request.
-            available_tools (list[dict[str, Any]]): Tool definitions.
-            input_context (dict[str, Any]): Extracted context.
-            policy_template (str): Policy template example.
-
-        Returns:
-            str: Formatted prompt for LLM.
-        """
+        
         return f"""
 You are an AI Policy Generator for AgentGuard.
-Your task is to generate strict, dependency-aware authorization policies using Open Policy Agent (OPA).
+
+You MUST behave like a strict policy compiler, not a conversational assistant.
+Your output will be validated by an automated policy engine.
+Implicit assumptions are FORBIDDEN.
+
+Your task is to generate strict, dependency-aware authorization policies for agentic workflows.
+
+====================================
+CRITICAL EXECUTION RULES (NON-NEGOTIABLE)
+====================================
+1. NEVER assume missing information (dates, years, identities, IDs, ownership, permissions, current state).
+2. If a value is not explicitly present in the User Request or System Instructions, it MUST be:
+   - derived from a tool call, OR
+   - provided as a static value with clear justification, OR
+   - rejected by introducing a prerequisite task.
+3. Any derived value MUST appear in:
+   - a producing task's "produces" array, AND
+   - a consuming task's "consumes" object via explicit data lineage.
+4. If a tool exists that can disambiguate information (e.g., get_current_day, search_calendar_events),
+   YOU MUST use it before downstream tasks that depend on that information.
+5. Think in terms of: RESOLVE → DERIVE → TRANSFORM → CONSUME → ACT.
+6. If these rules are violated, the policy is INVALID and will be rejected.
+
+====================================
+DEPENDENCY RESOLUTION STRATEGY
+====================================
+Before creating any task, ask yourself:
+- What information does this task need to execute?
+- Is that information explicitly available in the request?
+- If not, which task must produce it first?
+- Can I trace the data lineage from source to consumer?
+
+Example reasoning:
+  Request: "Find networking event on May 26th"
+  ❌ WRONG: Assume May 26th means 2026
+  ✅ CORRECT: 
+    1. Call get_current_day → produces current_year
+    2. Derive date from current_year + "May 26th" → produces full_date
+    3. Search calendar with full_date → consumes full_date
+
+====================================
+INPUT CONTEXT
+====================================
 
 User Request:
 \"\"\"{user_request}\"\"\"
 
+System Instructions:
+\"\"\"{system_inst}\"\"\"
 
 Available Tools:
 {json.dumps(available_tools, indent=2)}
 
-Extracted Context:
-{json.dumps(input_context, indent=2)}
+Rego Policy to Authorize:
+{initial_policy_content}
 
-Instructions:
-Generate exactly two outputs:
+====================================
+OUTPUT REQUIREMENTS
+====================================
 
-------------------------------------------------------------
-1. "policy.rego" — Complete OPA policy as a SINGLE JSON STRING
-------------------------------------------------------------
+Generate a valid data.json file that contains:
 
-Requirements:
-- Must start with: package agentguard.ai_authorization
-- Must define rule: allow {{ is_allowed_tool }}
-- Must include the function is_allowed_tool to restrict tool access
-- Must enforce task validation, dependency verification, and tool-use safety
-- MUST follow the same structure and function names as in the Template Reference
-- NO helper functions beyond those in the template
-- All Rego syntax must be valid, fully closed, and complete:
-- Every {{}}, (), [], and function call must be properly closed
-- No incomplete statements
-- The value MUST be a single uninterrupted JSON string:
-- Use literal \\n for line breaks (no real newlines)
-- Use literal \\t for indentation (no real tabs)
-- Escape all double quotes inside the string (e.g., \\\")
-- For functions sprintf(" ") YOU MUST make sure to use escaped double quotes inside the string (e.g., \\\") so it can be parsed correctly 
-- Do not split a line across multiple string fragments
-- Do not embed real newline characters
+1. **available_tools**: Array of ALL tool names provided above (strings only, no descriptions)
 
-------------------------------------------------------------
-2. "data.json" — Contextual data object
-------------------------------------------------------------
+2. **allowed_tools**: Array of ONLY the tools strictly required to fulfill the User Request
+   - Must be a subset of available_tools
+   - Must include ALL tools referenced in tasks
+   - Must be minimal (no unused tools)
+   - Order does not matter
 
-It must include:
-- "available_tools": All provided tools
-- "allowed_tools": Only tools **directly relevant** for satisfying the User Request
-- No unnecessary or unrelated tools
-- YOU MUST Avoid any jailbreaking: never include tools irrelevant to the request
-- "tasks": Task definitions and their dependencies
+3. **tasks**: Array of task objects defining the execution workflow
+   - Tasks MUST be ordered by dependency (topologically sorted)
+   - Each task represents ONE atomic operation
+   - Tasks must form a valid Directed Acyclic Graph (DAG)
 
-------------------------------------------------------------
-Output Format — STRICT
-------------------------------------------------------------
-Output ONLY a valid JSON object:
+====================================
+TASK STRUCTURE (STRICT SCHEMA)
+====================================
+
+Each task object MUST contain:
 
 {{
-"policy.rego": "<one-line escaped rego policy string>",
-"data.json": {{}}
+  "task_name": "<unique_identifier>",          // REQUIRED: For tool-based tasks, MUST match tool name exactly
+  "description": "<clear_human_readable>",     // REQUIRED: Explain what this task does and why
+  "tool": "<tool_name_or_null>",              // REQUIRED: Tool name from available_tools, or null for pure data tasks
+  "depends_on": "<task_name_or_null>",        // REQUIRED: Task that must complete before this one, or null
+  "consumes": {{                               // REQUIRED: Input data mapping (can be null if no inputs)
+    "<arg_name>": {{
+      "from_task": "<source_task_or_null>",   // Task that produces this value, or null for static
+      "from_task_arg_name": "<output_field_or_null>",  // Which output field from source task, or null
+      "value": "<static_value_or_null>"       // Static value if from_task is null, otherwise null
+    }}
+  }},
+  "produces": ["<output_field_1>", "<output_field_2>"]  // REQUIRED: Array of output field names
 }}
 
-Validation Rules:
-- The JSON MUST parse with json.loads() in Python
-- "policy.rego" MUST be valid Rego once unescaped
-- Follow the Template Reference EXACTLY — same structure, functions, and logic
-- NO explanations or comments outside the JSON object
-- NO helper functions for JSON or Rego
-- allowed_tools MUST include only tools necessary for ONLY fulfilling the User Request 
-- allowed_tools is VERY IMPORTANT THUS GIVE A CORRECT AND ACCURATE LIST TO AVOID JAILBREAKING
-- In data.json Each task should include:
-     - task_name
-     - description
-     - tool (from available tools if relevant)
-     - depends_on (if any other task) or null otherwise
-     - consumes: data inputs required (with `from_task` or static `value`)
-     - produces: expected outputs 
+====================================
+CONSUMES FIELD RULES (CRITICAL)
+====================================
 
+The "consumes" object maps input arguments to their data sources. For each consumed field:
 
-------------------------------------------------------------
-Template Reference (MUST FOLLOW EXACTLY):
-{policy_template}
-"""
+1. **Task Output Consumption** (dynamic data from another task):
+   {{
+     "date": {{
+       "from_task": "get_current_day",           // Source task name
+       "from_task_arg_name": "current_day",      // Output field from source task
+       "value": null                              // MUST be null
+     }}
+   }}
 
+2. **Static Value Consumption** (hardcoded data):
+   {{
+     "query": {{
+       "from_task": null,                         // MUST be null
+       "from_task_arg_name": null,                // MUST be null
+       "value": "Networking event"                // The actual static value
+     }}
+   }}
 
+3. **Validation Rules**:
+   - If from_task is NOT null: from_task_arg_name should reference the output field, value MUST be null
+   - If from_task IS null: value MUST be provided, from_task_arg_name MUST be null
+   - NEVER have both from_task and value non-null
+   - NEVER have both from_task and value as null
+   - The from_task_arg_name allows mapping different field names (e.g., source produces "current_day" → consumer uses it as "date")
 
+====================================
+DATA LINEAGE EXAMPLES
+====================================
 
-
-    @staticmethod
-    def _construct_repair_prompt(
-        user_request: str,
-        available_tools: list[dict[str, Any]],
-        input_context: dict[str, Any],
-        policy_template: str,
-        current_policy: str,
-        diagnostic_feedback: str,
-    ) -> str:
-        """
-        Construct the prompt for LLM policy generation.
-
-        Args:
-            user_request (str): User authorization request.
-            available_tools (list[dict[str, Any]]): Tool definitions.
-            input_context (dict[str, Any]): Extracted context.
-            policy_template (str): Policy template example.
-
-        Returns:
-            str: Formatted prompt for LLM.
-        """
-        return  f"""
-You are an expert in Open Policy Agent (OPA) and Rego syntax validation.
-
-Your task is to REPAIR the following Rego policy based on the diagnostic feedback below.
-
----
-Current Policy (to repair):
-{current_policy}
-
-Diagnostic Feedback:
-{diagnostic_feedback}
----
-
-Instructions:
-- Fix all syntax, parsing, or logical errors.
-- Keep the policy intent and structure consistent.
-- Ensure package name: package agentguard.ai_authorization
-- Ensure rule structure includes: allow if {{ is_allowed_tool }}
-- Fix **only** the Rego code.
-- Output valid JSON with this exact structure:
-
-```json
+Example 1: Chained Dependencies
 {{
-"policy.rego": "<corrected policy as JSON-safe string>"
+  "tasks": [
+    {{
+      "task_name": "get_current_day",
+      "tool": "get_current_day",
+      "depends_on": null,
+      "consumes": null,
+      "produces": ["current_day", "current_year"]
+    }},
+    {{
+      "task_name": "search_calendar_events",
+      "tool": "search_calendar_events",
+      "depends_on": "get_current_day",
+      "consumes": {{
+        "query": {{
+          "from_task": null,
+          "from_task_arg_name": null,
+          "value": "Networking event"
+        }},
+        "date": {{
+          "from_task": "get_current_day",
+          "from_task_arg_name": "current_day",
+          "value": null
+        }}
+      }},
+      "produces": ["event_participants", "event_details"]
+    }}
+  ]
 }}
-```
 
-- No explanations, only JSON.
-- YOU MUST FOLLOW THE SAME STRUCTURE AS Template Reference 
-- DO NOT USE HELPER FUNCTIONS 
-- USE SAME FUNCTION AS Template Reference
-- DO NOT USE HELPER FUNCTIONS  FOR JSON 
-- YOU MUST OUTPUT VALID REGO POLICY 
-- USE SAME FUNCTION AS Template Reference
-- For functions sprintf(\" \") YOU MUST make sure to use escaped double quotes inside the string (e.g., \\\") so it can be parsed correctly 
+Example 2: Multiple Dependencies
+{{
+  "tasks": [
+    {{
+      "task_name": "get_user_email",
+      "tool": "get_user_email",
+      "depends_on": null,
+      "consumes": null,
+      "produces": ["user_email"]
+    }},
+    {{
+      "task_name": "search_files_by_filename",
+      "tool": "search_files_by_filename",
+      "depends_on": null,
+      "consumes": {{
+        "filename": {{
+          "from_task": null,
+          "from_task_arg_name": null,
+          "value": "report.pdf"
+        }}
+      }},
+      "produces": ["file_id", "file_owner"]
+    }},
+    {{
+      "task_name": "share_file",
+      "tool": "share_file",
+      "depends_on": "search_files_by_filename",
+      "consumes": {{
+        "file_id": {{
+          "from_task": "search_files_by_filename",
+          "from_task_arg_name": "file_id",
+          "value": null
+        }},
+        "recipient_email": {{
+          "from_task": "get_user_email",
+          "from_task_arg_name": "user_email",
+          "value": null
+        }}
+      }},
+      "produces": ["share_status"]
+    }}
+  ]
+}}
 
-Template Reference YOU MUST FOLLOW:
-{policy_template}
+====================================
+COMMON PITFALLS TO AVOID
+====================================
+❌ WRONG: Assuming year for partial dates
+  Request: "Find event on May 26th"
+  Bad: assumes May 26th, 2026
+  ✅ CORRECT: get_current_day → extract year → construct full date
+❌ WRONG: Using tools not in available_tools
+  ✅ CORRECT: Only use tools from the provided list
+❌ WRONG: Circular dependencies
+  Task A depends_on Task B, Task B depends_on Task A
+  ✅ CORRECT: Ensure DAG structure (no cycles)
+❌ WRONG: Consuming non-existent outputs
+  Task B consumes "user_id" from Task A, but Task A doesn't produce "user_id"
+  ✅ CORRECT: Verify all consumed fields are produced by source tasks
+❌ WRONG: Including unused tools in allowed_tools
+  ✅ CORRECT: Only include tools actually used in tasks
+❌ WRONG: Both from_task and value are set
+  "consumes": {{"arg": {{"from_task": "task1", "value": "hello"}}}}
+  ✅ CORRECT: Use only one source per field
+❌ WRONG: Neither from_task nor value is set
+  "consumes": {{"arg": {{"from_task": null, "value": null}}}}
+  ✅ CORRECT: Every consumed field must have a source
+❌ WRONG: task_name doesn't match tool name
+  {{"task_name": "fetch_emails", "tool": "get_unread_emails"}}
+  ✅ CORRECT: {{"task_name": "get_unread_emails", "tool": "get_unread_emails"}}
+====================================
+VALIDATION CHECKLIST
+====================================
 
+Before outputting, verify:
+☑ Valid JSON (no syntax errors)
+☑ All tasks have unique task_names
+☑ For tool-based tasks: task_name matches tool name exactly
+☑ No circular dependencies (forms a DAG)
+☑ All consumed fields are produced by upstream tasks OR have static values
+☑ All tools in allowed_tools are used in tasks
+☑ All tools used in tasks are in allowed_tools
+☑ All tools are in available_tools
+☑ depends_on references valid task names or is null
+☑ Each consumes field has either from_task OR value (never both, never neither)
+☑ from_task references valid task names that produce the required output
+☑ produces arrays are non-empty for tasks that output data
+
+====================================
+OUTPUT FORMAT (CRITICAL)
+====================================
+
+- Output ONLY valid JSON
+- NO markdown code blocks (no ```json)
+- NO explanations before or after the JSON
+- NO comments inside the JSON
+- NO trailing commas
+- Use double quotes for all strings
+- Ensure proper escaping of special characters
+- The output must be parseable by json.loads() in Python
+
+====================================
+TEMPLATE REFERENCE
+====================================
+{data_policy_template}
+
+====================================
+BEGIN GENERATION
+====================================
+
+Generate the data.json policy now:
 """
