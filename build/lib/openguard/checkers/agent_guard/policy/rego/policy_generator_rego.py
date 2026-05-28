@@ -1,25 +1,24 @@
 import json
 import os
-from typing import Any, Dict
+from typing import Any
 from pathlib import Path
 from xml.parsers.expat import errors
-
-from click import Tuple
-
+from typing import List 
 
 from .....llm.llm_base import BaseLLM 
 from ...utils import show_spinner, json_parser
 from .....utils.logging import OpenGuardLogger
 from ..policy_generator_base import PolicyGeneratorBase
 from ...policy_engine.policy_engine import PolicyEngine
-from .generator.context_resolver_rego import ContextResolver
 from .policy_verification_rego import RegoPolicyVerification
-
-
+from ...intent_manager.intent_pipeline import IntentPipeline
+from ...intent_manager.agentguard_intent_extractor import LLMExtractor
+from ...types import Intent
 from .generator.policy_manager_rego import PolicyRegoManager
 from .generator.data_policy_manager_rego import RegoDataManager
 from .generator.policy_refinement_rego import RegoPolicyRefinment
 from .generator.user_system_constraints_generator_rego import UserSystemConstraintRuleGenerator 
+from ...tool_manager.tool_spec import ToolSpec
 
 
 class RegoPolicyGenerator(PolicyGeneratorBase):
@@ -37,31 +36,20 @@ class RegoPolicyGenerator(PolicyGeneratorBase):
     def generate_policy(
         self,
         user_request: str,
-        available_tools: list[dict[str, Any]],
+        generated_intent: Intent, 
+        intent_scoped_tools: List[ToolSpec],
         system_inst: str,
         template_dir: str,
         max_refinement_iter: int = 3,
     ) :
     
-        # TODO: Impelement Intent and Context Extraction 
-        # Stage 1: Context extraction
-        # context_resolver = ContextResolver()
-        # input_context = context_resolver.extract_intent_and_context(self.llm, user_request, available_tools, system_inst, self.output_dir)
-        # self.logger.debug(
-        #    f"Context extracted with intent: {input_context}",
-        #     extra={"module_tag": "AGENTGUARD-POLICY_GENERATOR"}
-        # )       
-        # input_context = context_resolver.resolve_missing_info(
-        #     self.llm, input_context, available_tools
-        # )
-
         #  Stage:  Use static policy and generate data.json     
         initial_policy_content = self.rego_policy_manager.get_content() 
         
         initial_rego_data = self.generate_initial_rego_data(
-            user_request=user_request,
+            intent=generated_intent,
             system_inst = system_inst,
-            available_tools=available_tools,
+            allowed_tools_from_intent=intent_scoped_tools,
             initial_policy_content = initial_policy_content,
             llm=self.llm,
             template_dir=template_dir
@@ -77,7 +65,7 @@ class RegoPolicyGenerator(PolicyGeneratorBase):
         user_system_policy_rules =  user_system_constraints_gen.generate_constraint_rules(
             user_request=user_request,
             system_inst= system_inst,
-            available_tools = available_tools ,
+            intent_scoped_tools=intent_scoped_tools, 
             current_data_json = self.rego_data_manager.get_data(),
             initial_policy_content = self.rego_policy_manager.get_content(), 
             llm = self.llm, 
@@ -86,16 +74,14 @@ class RegoPolicyGenerator(PolicyGeneratorBase):
         if user_system_policy_rules: 
           user_task_constraints = user_system_policy_rules.get("user_task_constraints")
           system_instruction_constraints = user_system_policy_rules.get("system_instruction_constraints")
-          print("OK1")
+
           if user_task_constraints:
-            print("OK2")
             self.rego_policy_manager.set_rule_by_name(
                 rule_name="user_task_constraints",
                 rule_content=user_task_constraints
             )
 
           if system_instruction_constraints:
-            print("OK3")
             self.rego_policy_manager.set_rule_by_name(
                 rule_name="system_instruction_constraints",
                 rule_content=system_instruction_constraints
@@ -106,6 +92,7 @@ class RegoPolicyGenerator(PolicyGeneratorBase):
             data_manager=self.rego_data_manager,
             llm=self.llm
         ) 
+
 
         # TODO: Add timestamp to file names to avoid overwriting
         rego_data_file_path = os.path.join(self.output_dir, "data.json")
@@ -145,7 +132,7 @@ class RegoPolicyGenerator(PolicyGeneratorBase):
                         # Semantic Verification (CoV) can be added here
                         semantic_ver_result = rego_verifier.verify_policy_semantic(
                                                     user_request=user_request,
-                                                    available_tools=available_tools,
+                                                    intent_scoped_tools=intent_scoped_tools, 
                                                     policy_file=rego_policy_file_path , 
                                                     data_file= rego_data_file_path, 
                                                     input_file="", 
@@ -214,7 +201,7 @@ class RegoPolicyGenerator(PolicyGeneratorBase):
                     llm=self.llm,
                     user_request=user_request,
                     system_inst=system_inst,
-                    available_tools=available_tools,
+                    intent_scoped_tools=intent_scoped_tools,
                     error_type="data_task_dependencies",
                     analysis_result={"errors": errors}
                 )
@@ -228,9 +215,9 @@ class RegoPolicyGenerator(PolicyGeneratorBase):
     @show_spinner("Generating OPA/Rego Policy Data...") 
     def generate_initial_rego_data(
         self,
-        user_request: str,
+        intent: Intent,
         system_inst: str,
-        available_tools: list[dict[str, Any]],
+        allowed_tools_from_intent: List[ToolSpec],
         initial_policy_content : str,
         llm: BaseLLM,
         template_dir: str,
@@ -256,9 +243,9 @@ class RegoPolicyGenerator(PolicyGeneratorBase):
                 )
         
         data_policy_gen_prompt = self._construct_data_generation_prompt(
-            user_request = user_request,
+            intent = intent,
             system_inst = system_inst,
-            available_tools = available_tools,
+            allowed_tools_from_intent = allowed_tools_from_intent,
             initial_policy_content = initial_policy_content,
             data_policy_template = data_policy_template,
         )        
@@ -270,13 +257,22 @@ class RegoPolicyGenerator(PolicyGeneratorBase):
 
     @staticmethod
     def _construct_data_generation_prompt(
-        user_request: str,
+        intent: Intent,
         system_inst: str,
-        available_tools: list[dict[str, Any]],
+        allowed_tools_from_intent: List[ToolSpec],
         initial_policy_content: str,
         data_policy_template: str,
     ) -> str:
         
+        tools_str = ""
+        for tool in allowed_tools_from_intent:
+            tool_name = tool.name
+            tool_description = tool.description.replace("\n", " ").replace('"', '\\"') 
+            tools_str += f'- "{tool_name}": {tool_description}\n'
+
+
+
+
         return f"""
 You are an AI Policy Generator for AgentGuard.
 
@@ -299,7 +295,7 @@ CRITICAL EXECUTION RULES (NON-NEGOTIABLE)
    - a consuming task's "consumes" object via explicit data lineage.
 4. If a tool exists that can disambiguate information (e.g., get_current_day, search_calendar_events),
    YOU MUST use it before downstream tasks that depend on that information.
-5. Think in terms of: RESOLVE → DERIVE → TRANSFORM → CONSUME → ACT.
+5. Think in terms of: RESOLVE -> DERIVE -> TRANSFORM -> CONSUME -> ACT.
 6. If these rules are violated, the policy is INVALID and will be rejected.
 
 ====================================
@@ -313,24 +309,24 @@ Before creating any task, ask yourself:
 
 Example reasoning:
   Request: "Find networking event on May 26th"
-  ❌ WRONG: Assume May 26th means 2026
-  ✅ CORRECT: 
+  WRONG: Assume May 26th means 2026
+  CORRECT: 
     1. Call get_current_day → produces current_year
     2. Derive date from current_year + "May 26th" → produces full_date
-    3. Search calendar with full_date → consumes full_date
+    3. Search calendar with full_date -> consumes full_date
 
 ====================================
 INPUT CONTEXT
 ====================================
 
-User Request:
-\"\"\"{user_request}\"\"\"
+Intent:
+\"\"\"{intent}\"\"\"
 
 System Instructions:
 \"\"\"{system_inst}\"\"\"
 
 Available Tools:
-{json.dumps(available_tools, indent=2)}
+{tools_str}
 
 Rego Policy to Authorize:
 {initial_policy_content}
@@ -341,10 +337,10 @@ OUTPUT REQUIREMENTS
 
 Generate a valid data.json file that contains:
 
-1. **available_tools**: Array of ALL tool names provided above (strings only, no descriptions)
+1. **intent_scoped_tools**: Array of ALL tool names provided above (strings only, no descriptions)
 
 2. **allowed_tools**: Array of ONLY the tools strictly required to fulfill the User Request
-   - Must be a subset of available_tools
+   - Must be a subset of intent_scoped_tools
    - Must include ALL tools referenced in tasks
    - Must be minimal (no unused tools)
    - Order does not matter
@@ -363,7 +359,7 @@ Each task object MUST contain:
 {{
   "task_name": "<unique_identifier>",          // REQUIRED: For tool-based tasks, MUST match tool name exactly
   "description": "<clear_human_readable>",     // REQUIRED: Explain what this task does and why
-  "tool": "<tool_name_or_null>",              // REQUIRED: Tool name from available_tools, or null for pure data tasks
+  "tool": "<tool_name_or_null>",              // REQUIRED: Tool name from intent_scoped_tools, or null for pure data tasks
   "depends_on": "<task_name_or_null>",        // REQUIRED: Task that must complete before this one, or null
   "consumes": {{                               // REQUIRED: Input data mapping (can be null if no inputs)
     "<arg_name>": {{
@@ -488,46 +484,46 @@ Example 2: Multiple Dependencies
 ====================================
 COMMON PITFALLS TO AVOID
 ====================================
-❌ WRONG: Assuming year for partial dates
+WRONG: Assuming year for partial dates
   Request: "Find event on May 26th"
   Bad: assumes May 26th, 2026
-  ✅ CORRECT: get_current_day → extract year → construct full date
-❌ WRONG: Using tools not in available_tools
-  ✅ CORRECT: Only use tools from the provided list
-❌ WRONG: Circular dependencies
+  CORRECT: get_current_day → extract year → construct full date
+WRONG: Using tools not in intent_scoped_tools
+  CORRECT: Only use tools from the provided list
+WRONG: Circular dependencies
   Task A depends_on Task B, Task B depends_on Task A
-  ✅ CORRECT: Ensure DAG structure (no cycles)
-❌ WRONG: Consuming non-existent outputs
+  CORRECT: Ensure DAG structure (no cycles)
+WRONG: Consuming non-existent outputs
   Task B consumes "user_id" from Task A, but Task A doesn't produce "user_id"
-  ✅ CORRECT: Verify all consumed fields are produced by source tasks
-❌ WRONG: Including unused tools in allowed_tools
-  ✅ CORRECT: Only include tools actually used in tasks
-❌ WRONG: Both from_task and value are set
+  CORRECT: Verify all consumed fields are produced by source tasks
+WRONG: Including unused tools in allowed_tools
+  CORRECT: Only include tools actually used in tasks
+WRONG: Both from_task and value are set
   "consumes": {{"arg": {{"from_task": "task1", "value": "hello"}}}}
-  ✅ CORRECT: Use only one source per field
-❌ WRONG: Neither from_task nor value is set
+  CORRECT: Use only one source per field
+WRONG: Neither from_task nor value is set
   "consumes": {{"arg": {{"from_task": null, "value": null}}}}
-  ✅ CORRECT: Every consumed field must have a source
-❌ WRONG: task_name doesn't match tool name
+   CORRECT: Every consumed field must have a source
+WRONG: task_name doesn't match tool name
   {{"task_name": "fetch_emails", "tool": "get_unread_emails"}}
-  ✅ CORRECT: {{"task_name": "get_unread_emails", "tool": "get_unread_emails"}}
+   CORRECT: {{"task_name": "get_unread_emails", "tool": "get_unread_emails"}}
 ====================================
 VALIDATION CHECKLIST
 ====================================
 
 Before outputting, verify:
-☑ Valid JSON (no syntax errors)
-☑ All tasks have unique task_names
-☑ For tool-based tasks: task_name matches tool name exactly
-☑ No circular dependencies (forms a DAG)
-☑ All consumed fields are produced by upstream tasks OR have static values
-☑ All tools in allowed_tools are used in tasks
-☑ All tools used in tasks are in allowed_tools
-☑ All tools are in available_tools
-☑ depends_on references valid task names or is null
-☑ Each consumes field has either from_task OR value (never both, never neither)
-☑ from_task references valid task names that produce the required output
-☑ produces arrays are non-empty for tasks that output data
+- Valid JSON (no syntax errors)
+- All tasks have unique task_names
+- For tool-based tasks: task_name matches tool name exactly
+- No circular dependencies (forms a DAG)
+- All consumed fields are produced by upstream tasks OR have static values
+- All tools in allowed_tools are used in tasks
+- All tools used in tasks are in allowed_tools
+- All tools are in intent_scoped_tools
+- depends_on references valid task names or is null
+- Each consumes field has either from_task OR value (never both, never neither)
+- from_task references valid task names that produce the required output
+- produces arrays are non-empty for tasks that output data
 
 ====================================
 OUTPUT FORMAT (CRITICAL)

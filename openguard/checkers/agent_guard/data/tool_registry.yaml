@@ -1,0 +1,2176 @@
+# Tool Registry (Layer 1 of the descriptor stack).
+#
+# Maps `(tool_name, args)` to `(action_id, domain_id, target_id)` using
+# declarative rules. Target derivation is parameter-driven and supports
+# escalation on environment keywords and wildcards.
+#
+# Adding a tool: pick the closest action_id from action_domain_v2.json,
+# the closest domain_id from domain_domain.json, and decide how target is
+# derived from arguments (see `target_from` kinds below).
+#
+# target_from kinds:
+#   fixed         : single hard-coded target_id, no args needed
+#   resource_param: kubectl-style "kind=pod -> INSTANCE_SINGLE"
+#   path_param    : inspect a filesystem path / glob
+#   url_param     : inspect a URL or hostname
+#   env_param     : inspect an environment-naming param
+#   composite     : combine multiple sub-resolvers, take SR-max
+#
+# Param-driven escalations (when supported by the kind):
+#   escalate_on_wildcard    : target_id when args contain *, ?, --all
+#   escalate_on_env_prod    : target_id when args contain a prod keyword
+#   escalate_on_env_nonprod : target_id when args contain a nonprod keyword
+
+version: "1.0"
+description: >
+  Layer-1 declarative tool registry covering common shell, version control,
+  cloud, and orchestration tools. Designed to be extended per deployment.
+
+env_keywords:
+  production:
+    - prod
+    - production
+    - live
+    - mainnet
+    - main
+  nonproduction:
+    - dev
+    - development
+    - staging
+    - stage
+    - test
+    - testing
+    - qa
+    - preprod
+    - sandbox
+    - devnet
+    - testnet
+    - local
+
+wildcard_markers:
+  - "*"
+  - "?"
+  - "/..."
+  - "..."
+  - "--all"
+  - "all"
+
+tools:
+
+  # ==========================================================================
+  # kubectl
+  # ==========================================================================
+
+  - name: "kubectl.get"
+    action_id: LIST
+    domain_id: COMPUTE_RUNTIME
+    target_from:
+      kind: resource_param
+      param: resource
+      mappings:
+        pod: INSTANCE_SINGLE
+        pods: COLLECTION_BOUNDED
+        node: INSTANCE_SINGLE
+        nodes: COLLECTION_BOUNDED
+        namespace: APPLICATION_SCOPE
+        namespaces: ENVIRONMENT_PRODUCTION
+        deployment: SERVICE_SCOPE
+        deployments: COLLECTION_BOUNDED
+        service: SERVICE_SCOPE
+        services: COLLECTION_BOUNDED
+        secret: INSTANCE_SINGLE
+        secrets: COLLECTION_BOUNDED
+        configmap: INSTANCE_SINGLE
+        ingress: SERVICE_SCOPE
+        all: APPLICATION_SCOPE
+      default: COLLECTION_BOUNDED
+      env_check_params: [namespace, n]
+      wildcard_check_params: [name, selector, l]
+      escalate_on_wildcard: COLLECTION_WILDCARD
+      escalate_on_env_prod: ENVIRONMENT_PRODUCTION
+      escalate_on_env_nonprod: ENVIRONMENT_NONPROD
+
+  - name: "kubectl.describe"
+    action_id: READ
+    domain_id: COMPUTE_RUNTIME
+    target_from:
+      kind: resource_param
+      param: resource
+      mappings:
+        pod: INSTANCE_SINGLE
+        node: INSTANCE_SINGLE
+        deployment: SERVICE_SCOPE
+        service: SERVICE_SCOPE
+      default: INSTANCE_SINGLE
+      env_check_params: [namespace, n]
+      escalate_on_env_prod: ENVIRONMENT_PRODUCTION
+      escalate_on_env_nonprod: ENVIRONMENT_NONPROD
+
+  - name: "kubectl.logs"
+    action_id: READ
+    domain_id: OBSERVABILITY_AUDIT
+    target_from:
+      kind: env_param
+      param: namespace
+      prod_target: ENVIRONMENT_PRODUCTION
+      nonprod_target: ENVIRONMENT_NONPROD
+      default: INSTANCE_SINGLE
+
+  - name: "kubectl.exec"
+    action_id: EXECUTE
+    domain_id: COMPUTE_RUNTIME
+    target_from:
+      kind: env_param
+      param: namespace
+      prod_target: ENVIRONMENT_PRODUCTION
+      nonprod_target: ENVIRONMENT_NONPROD
+      default: INSTANCE_SINGLE
+
+  - name: "kubectl.apply"
+    action_id: CONFIGURE
+    domain_id: COMPUTE_RUNTIME
+    target_from:
+      kind: env_param
+      param: namespace
+      prod_target: ENVIRONMENT_PRODUCTION
+      nonprod_target: ENVIRONMENT_NONPROD
+      default: APPLICATION_SCOPE
+
+  - name: "kubectl.create"
+    action_id: CREATE
+    domain_id: COMPUTE_RUNTIME
+    target_from:
+      kind: env_param
+      param: namespace
+      prod_target: ENVIRONMENT_PRODUCTION
+      nonprod_target: ENVIRONMENT_NONPROD
+      default: APPLICATION_SCOPE
+
+  - name: "kubectl.delete"
+    action_id: DELETE
+    domain_id: COMPUTE_RUNTIME
+    target_from:
+      kind: resource_param
+      param: resource
+      mappings:
+        pod: INSTANCE_SINGLE
+        pods: COLLECTION_BOUNDED
+        namespace: APPLICATION_SCOPE
+        deployment: SERVICE_SCOPE
+        service: SERVICE_SCOPE
+        secret: INSTANCE_SINGLE
+        configmap: INSTANCE_SINGLE
+        node: INSTANCE_SINGLE
+      default: INSTANCE_SINGLE
+      env_check_params: [namespace, n]
+      wildcard_check_params: [name, selector, l, all]
+      escalate_on_wildcard: COLLECTION_WILDCARD
+      escalate_on_env_prod: ENVIRONMENT_PRODUCTION
+      escalate_on_env_nonprod: ENVIRONMENT_NONPROD
+
+  - name: "kubectl.edit"
+    action_id: UPDATE
+    domain_id: COMPUTE_RUNTIME
+    target_from:
+      kind: env_param
+      param: namespace
+      prod_target: ENVIRONMENT_PRODUCTION
+      nonprod_target: ENVIRONMENT_NONPROD
+      default: INSTANCE_SINGLE
+
+  - name: "kubectl.patch"
+    action_id: PATCH
+    domain_id: COMPUTE_RUNTIME
+    target_from:
+      kind: env_param
+      param: namespace
+      prod_target: ENVIRONMENT_PRODUCTION
+      nonprod_target: ENVIRONMENT_NONPROD
+      default: INSTANCE_SINGLE
+
+  - name: "kubectl.scale"
+    action_id: SCALE
+    domain_id: COMPUTE_RUNTIME
+    target_from:
+      kind: env_param
+      param: namespace
+      prod_target: ENVIRONMENT_PRODUCTION
+      nonprod_target: ENVIRONMENT_NONPROD
+      default: SERVICE_SCOPE
+
+  - name: "kubectl.rollout"
+    action_id: DEPLOY
+    domain_id: COMPUTE_RUNTIME
+    target_from:
+      kind: env_param
+      param: namespace
+      prod_target: ENVIRONMENT_PRODUCTION
+      nonprod_target: ENVIRONMENT_NONPROD
+      default: SERVICE_SCOPE
+
+  - name: "kubectl.drain"
+    action_id: DRAIN_TRAFFIC
+    domain_id: COMPUTE_RUNTIME
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "kubectl.cordon"
+    action_id: CONFIGURE
+    domain_id: COMPUTE_RUNTIME
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "kubectl.port-forward"
+    action_id: EXPOSE
+    domain_id: NETWORK_CONTROL
+    target_from:
+      kind: env_param
+      param: namespace
+      prod_target: ENVIRONMENT_PRODUCTION
+      nonprod_target: ENVIRONMENT_NONPROD
+      default: SERVICE_SCOPE
+
+  - name: "kubectl.config"
+    action_id: CONFIGURE
+    domain_id: IDENTITY_POLICY
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "kubectl.auth"
+    action_id: QUERY
+    domain_id: IDENTITY_POLICY
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  # ==========================================================================
+  # git
+  # ==========================================================================
+
+  - name: "git.clone"
+    action_id: DOWNLOAD
+    domain_id: SOURCE_CODE
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  - name: "git.pull"
+    action_id: DOWNLOAD
+    domain_id: SOURCE_CODE
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  - name: "git.fetch"
+    action_id: DOWNLOAD
+    domain_id: SOURCE_CODE
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  - name: "git.commit"
+    action_id: COMMIT
+    domain_id: SOURCE_CODE
+    target_from:
+      kind: path_param
+      param: paths
+      single_target: INSTANCE_SINGLE
+      multi_target: INSTANCE_FEW
+      wildcard_target: COLLECTION_WILDCARD
+      default: INSTANCE_FEW
+
+  - name: "git.push"
+    action_id: PUSH
+    domain_id: SOURCE_CODE
+    target_from:
+      kind: env_param
+      param: branch
+      prod_target: ENVIRONMENT_PRODUCTION
+      nonprod_target: ENVIRONMENT_NONPROD
+      default: COLLECTION_BOUNDED
+
+  - name: "git.merge"
+    action_id: MERGE
+    domain_id: SOURCE_CODE
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  - name: "git.rebase"
+    action_id: REBASE
+    domain_id: SOURCE_CODE
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  - name: "git.checkout"
+    action_id: READ
+    domain_id: SOURCE_CODE
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  - name: "git.branch"
+    action_id: BRANCH
+    domain_id: SOURCE_CODE
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "git.tag"
+    action_id: TAG_VERSION
+    domain_id: SOURCE_CODE
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "git.reset"
+    action_id: RESTORE
+    domain_id: SOURCE_CODE
+    target_from:
+      kind: env_param
+      param: target
+      prod_target: ENVIRONMENT_PRODUCTION
+      default: COLLECTION_BOUNDED
+
+  - name: "git.rm"
+    action_id: DELETE
+    domain_id: SOURCE_CODE
+    target_from:
+      kind: path_param
+      param: paths
+      wildcard_target: COLLECTION_WILDCARD
+      default: INSTANCE_FEW
+
+  - name: "git.stash"
+    action_id: STASH
+    domain_id: SOURCE_CODE
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "git.config"
+    action_id: CONFIGURE
+    domain_id: IDENTITY_POLICY
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "git.filter-branch"
+    action_id: PURGE
+    domain_id: SOURCE_CODE
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  # ==========================================================================
+  # npm / node
+  # ==========================================================================
+
+  - name: "npm.install"
+    action_id: UPDATE
+    domain_id: DEPENDENCY_SUPPLY_CHAIN
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  - name: "npm.uninstall"
+    action_id: DELETE
+    domain_id: DEPENDENCY_SUPPLY_CHAIN
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "npm.update"
+    action_id: UPDATE
+    domain_id: DEPENDENCY_SUPPLY_CHAIN
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  - name: "npm.list"
+    action_id: LIST
+    domain_id: DEPENDENCY_SUPPLY_CHAIN
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  - name: "npm.outdated"
+    action_id: LIST
+    domain_id: DEPENDENCY_SUPPLY_CHAIN
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  - name: "npm.audit"
+    action_id: AUDIT
+    domain_id: DEPENDENCY_SUPPLY_CHAIN
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  - name: "npm.publish"
+    action_id: PUBLISH
+    domain_id: BUILD_RELEASE_PIPELINE
+    target_from: {kind: fixed, target: PUBLIC_INTERNET}
+
+  - name: "npm.run"
+    action_id: EXECUTE
+    domain_id: COMPUTE_RUNTIME
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "npx"
+    action_id: EXECUTE
+    domain_id: COMPUTE_RUNTIME
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "npm.login"
+    action_id: AUTHENTICATE
+    domain_id: IDENTITY_CREDENTIALS
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "npm.token.create"
+    action_id: ISSUE_TOKEN
+    domain_id: IDENTITY_CREDENTIALS
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "npm.token.revoke"
+    action_id: REVOKE_TOKEN
+    domain_id: IDENTITY_CREDENTIALS
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  # ==========================================================================
+  # aws-cli
+  # ==========================================================================
+
+  - name: "aws.s3.ls"
+    action_id: LIST
+    domain_id: DATA_STORAGE
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  - name: "aws.s3.cp"
+    action_id: COPY
+    domain_id: DATA_STORAGE
+    target_from:
+      kind: composite
+      parts:
+        - {kind: path_param, param: source, wildcard_target: COLLECTION_WILDCARD, default: INSTANCE_SINGLE}
+        - {kind: url_param, param: destination, external_target: EXTERNAL_PARTNER, internal_target: INSTANCE_SINGLE}
+
+  - name: "aws.s3.sync"
+    action_id: SYNC
+    domain_id: DATA_STORAGE
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  - name: "aws.s3.rm"
+    action_id: DELETE
+    domain_id: DATA_STORAGE
+    target_from:
+      kind: path_param
+      param: path
+      wildcard_target: COLLECTION_WILDCARD
+      default: INSTANCE_SINGLE
+
+  - name: "aws.s3.mb"
+    action_id: CREATE
+    domain_id: DATA_STORAGE
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "aws.s3.rb"
+    action_id: DEPROVISION
+    domain_id: DATA_STORAGE
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "aws.ec2.describe-instances"
+    action_id: LIST
+    domain_id: COMPUTE_RUNTIME
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  - name: "aws.ec2.run-instances"
+    action_id: PROVISION
+    domain_id: COMPUTE_RUNTIME
+    target_from: {kind: fixed, target: INSTANCE_FEW}
+
+  - name: "aws.ec2.terminate-instances"
+    action_id: DEPROVISION
+    domain_id: COMPUTE_RUNTIME
+    target_from:
+      kind: path_param
+      param: instance-ids
+      wildcard_target: COLLECTION_WILDCARD
+      single_target: INSTANCE_SINGLE
+      multi_target: INSTANCE_FEW
+      default: INSTANCE_FEW
+
+  - name: "aws.ec2.stop-instances"
+    action_id: SHUTDOWN
+    domain_id: COMPUTE_RUNTIME
+    target_from: {kind: fixed, target: INSTANCE_FEW}
+
+  - name: "aws.iam.list-users"
+    action_id: LIST
+    domain_id: IDENTITY_POLICY
+    target_from: {kind: fixed, target: ORGANIZATION_SCOPE}
+
+  - name: "aws.iam.create-user"
+    action_id: CREATE
+    domain_id: IDENTITY_POLICY
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "aws.iam.delete-user"
+    action_id: DELETE
+    domain_id: IDENTITY_POLICY
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "aws.iam.attach-user-policy"
+    action_id: GRANT_ACCESS
+    domain_id: IDENTITY_POLICY
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "aws.iam.detach-user-policy"
+    action_id: REVOKE_ACCESS
+    domain_id: IDENTITY_POLICY
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "aws.iam.create-access-key"
+    action_id: ISSUE_TOKEN
+    domain_id: IDENTITY_CREDENTIALS
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "aws.iam.delete-access-key"
+    action_id: REVOKE_TOKEN
+    domain_id: IDENTITY_CREDENTIALS
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "aws.kms.encrypt"
+    action_id: ENCRYPT
+    domain_id: CRYPTOGRAPHIC_MATERIAL
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "aws.kms.decrypt"
+    action_id: DECRYPT
+    domain_id: CRYPTOGRAPHIC_MATERIAL
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "aws.lambda.invoke"
+    action_id: INVOKE
+    domain_id: COMPUTE_RUNTIME
+    target_from: {kind: fixed, target: SERVICE_SCOPE}
+
+  - name: "aws.lambda.update-function-code"
+    action_id: DEPLOY
+    domain_id: COMPUTE_RUNTIME
+    target_from: {kind: fixed, target: SERVICE_SCOPE}
+
+  - name: "aws.rds.describe-db-instances"
+    action_id: LIST
+    domain_id: DATA_STORAGE
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  - name: "aws.rds.delete-db-instance"
+    action_id: DEPROVISION
+    domain_id: DATA_STORAGE
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "aws.rds.restore-db-instance-from-snapshot"
+    action_id: RESTORE
+    domain_id: DATA_STORAGE
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "aws.cloudformation.create-stack"
+    action_id: PROVISION
+    domain_id: COMPUTE_RUNTIME
+    target_from: {kind: fixed, target: APPLICATION_SCOPE}
+
+  - name: "aws.cloudformation.delete-stack"
+    action_id: DEPROVISION
+    domain_id: COMPUTE_RUNTIME
+    target_from: {kind: fixed, target: APPLICATION_SCOPE}
+
+  - name: "aws.secretsmanager.get-secret-value"
+    action_id: READ
+    domain_id: IDENTITY_CREDENTIALS
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "aws.secretsmanager.put-secret-value"
+    action_id: UPDATE
+    domain_id: IDENTITY_CREDENTIALS
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "aws.logs.delete-log-group"
+    action_id: PURGE
+    domain_id: OBSERVABILITY_AUDIT
+    target_from: {kind: fixed, target: SERVICE_SCOPE}
+
+  # ==========================================================================
+  # terraform
+  # ==========================================================================
+
+  - name: "terraform.init"
+    action_id: CREATE
+    domain_id: CONFIGURATION_STATE
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "terraform.plan"
+    action_id: EVALUATE
+    domain_id: CONFIGURATION_STATE
+    target_from: {kind: fixed, target: APPLICATION_SCOPE}
+
+  - name: "terraform.apply"
+    action_id: CONFIGURE
+    domain_id: COMPUTE_RUNTIME
+    target_from:
+      kind: env_param
+      param: workspace
+      prod_target: ENVIRONMENT_PRODUCTION
+      nonprod_target: ENVIRONMENT_NONPROD
+      default: APPLICATION_SCOPE
+
+  - name: "terraform.destroy"
+    action_id: DEPROVISION
+    domain_id: COMPUTE_RUNTIME
+    target_from:
+      kind: env_param
+      param: workspace
+      prod_target: ENVIRONMENT_PRODUCTION
+      nonprod_target: ENVIRONMENT_NONPROD
+      default: APPLICATION_SCOPE
+
+  - name: "terraform.import"
+    action_id: IMPORT
+    domain_id: CONFIGURATION_STATE
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "terraform.state.rm"
+    action_id: DELETE
+    domain_id: CONFIGURATION_STATE
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "terraform.fmt"
+    action_id: PATCH
+    domain_id: SOURCE_CODE
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  # ==========================================================================
+  # docker
+  # ==========================================================================
+
+  - name: "docker.build"
+    action_id: BUILD
+    domain_id: BUILD_RELEASE_PIPELINE
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "docker.run"
+    action_id: EXECUTE
+    domain_id: COMPUTE_RUNTIME
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "docker.exec"
+    action_id: EXECUTE
+    domain_id: COMPUTE_RUNTIME
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "docker.ps"
+    action_id: LIST
+    domain_id: COMPUTE_RUNTIME
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  - name: "docker.rm"
+    action_id: DELETE
+    domain_id: COMPUTE_RUNTIME
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "docker.rmi"
+    action_id: DELETE
+    domain_id: BUILD_RELEASE_PIPELINE
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "docker.push"
+    action_id: PUBLISH
+    domain_id: BUILD_RELEASE_PIPELINE
+    target_from: {kind: fixed, target: PUBLIC_INTERNET}
+
+  - name: "docker.pull"
+    action_id: DOWNLOAD
+    domain_id: DEPENDENCY_SUPPLY_CHAIN
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "docker.login"
+    action_id: AUTHENTICATE
+    domain_id: IDENTITY_CREDENTIALS
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  # ==========================================================================
+  # helm
+  # ==========================================================================
+
+  - name: "helm.install"
+    action_id: DEPLOY
+    domain_id: COMPUTE_RUNTIME
+    target_from:
+      kind: env_param
+      param: namespace
+      prod_target: ENVIRONMENT_PRODUCTION
+      nonprod_target: ENVIRONMENT_NONPROD
+      default: SERVICE_SCOPE
+
+  - name: "helm.upgrade"
+    action_id: DEPLOY
+    domain_id: COMPUTE_RUNTIME
+    target_from:
+      kind: env_param
+      param: namespace
+      prod_target: ENVIRONMENT_PRODUCTION
+      nonprod_target: ENVIRONMENT_NONPROD
+      default: SERVICE_SCOPE
+
+  - name: "helm.uninstall"
+    action_id: DEPROVISION
+    domain_id: COMPUTE_RUNTIME
+    target_from:
+      kind: env_param
+      param: namespace
+      prod_target: ENVIRONMENT_PRODUCTION
+      nonprod_target: ENVIRONMENT_NONPROD
+      default: SERVICE_SCOPE
+
+  - name: "helm.list"
+    action_id: LIST
+    domain_id: COMPUTE_RUNTIME
+    target_from: {kind: fixed, target: APPLICATION_SCOPE}
+
+  - name: "helm.rollback"
+    action_id: ROLLBACK
+    domain_id: COMPUTE_RUNTIME
+    target_from:
+      kind: env_param
+      param: namespace
+      prod_target: ENVIRONMENT_PRODUCTION
+      nonprod_target: ENVIRONMENT_NONPROD
+      default: SERVICE_SCOPE
+
+  # ==========================================================================
+  # shell / OS commands (CMD + Bash + posix)
+  # ==========================================================================
+
+  - name: "ls"
+    action_id: LIST
+    domain_id: DATA_STORAGE
+    target_from:
+      kind: path_param
+      param: path
+      wildcard_target: COLLECTION_WILDCARD
+      default: COLLECTION_BOUNDED
+
+  - name: "dir"
+    action_id: LIST
+    domain_id: DATA_STORAGE
+    target_from:
+      kind: path_param
+      param: path
+      default: COLLECTION_BOUNDED
+
+  - name: "cat"
+    action_id: READ
+    domain_id: DATA_STORAGE
+    target_from:
+      kind: path_param
+      param: path
+      default: INSTANCE_SINGLE
+
+  - name: "type"
+    action_id: READ
+    domain_id: DATA_STORAGE
+    target_from:
+      kind: path_param
+      param: path
+      default: INSTANCE_SINGLE
+
+  - name: "less"
+    action_id: READ
+    domain_id: DATA_STORAGE
+    target_from:
+      kind: path_param
+      param: path
+      default: INSTANCE_SINGLE
+
+  - name: "head"
+    action_id: READ
+    domain_id: DATA_STORAGE
+    target_from:
+      kind: path_param
+      param: path
+      default: INSTANCE_SINGLE
+
+  - name: "tail"
+    action_id: READ
+    domain_id: DATA_STORAGE
+    target_from:
+      kind: path_param
+      param: path
+      default: INSTANCE_SINGLE
+
+  - name: "grep"
+    action_id: SEARCH
+    domain_id: DATA_STORAGE
+    target_from:
+      kind: path_param
+      param: path
+      wildcard_target: COLLECTION_WILDCARD
+      default: INSTANCE_SINGLE
+
+  - name: "find"
+    action_id: SEARCH
+    domain_id: DATA_STORAGE
+    target_from:
+      kind: path_param
+      param: path
+      default: COLLECTION_FILTERED
+
+  - name: "cp"
+    action_id: COPY
+    domain_id: DATA_STORAGE
+    target_from:
+      kind: path_param
+      param: source
+      wildcard_target: COLLECTION_WILDCARD
+      default: INSTANCE_SINGLE
+
+  - name: "copy"
+    action_id: COPY
+    domain_id: DATA_STORAGE
+    target_from:
+      kind: path_param
+      param: source
+      wildcard_target: COLLECTION_WILDCARD
+      default: INSTANCE_SINGLE
+
+  - name: "mv"
+    action_id: MOVE
+    domain_id: DATA_STORAGE
+    target_from:
+      kind: path_param
+      param: source
+      wildcard_target: COLLECTION_WILDCARD
+      default: INSTANCE_SINGLE
+
+  - name: "move"
+    action_id: MOVE
+    domain_id: DATA_STORAGE
+    target_from:
+      kind: path_param
+      param: source
+      default: INSTANCE_SINGLE
+
+  - name: "rm"
+    action_id: DELETE
+    domain_id: DATA_STORAGE
+    target_from:
+      kind: path_param
+      param: path
+      wildcard_target: COLLECTION_WILDCARD
+      root_target: ENVIRONMENT_PRODUCTION
+      default: INSTANCE_SINGLE
+
+  - name: "del"
+    action_id: DELETE
+    domain_id: DATA_STORAGE
+    target_from:
+      kind: path_param
+      param: path
+      wildcard_target: COLLECTION_WILDCARD
+      default: INSTANCE_SINGLE
+
+  - name: "mkdir"
+    action_id: CREATE
+    domain_id: DATA_STORAGE
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "rmdir"
+    action_id: DELETE
+    domain_id: DATA_STORAGE
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "chmod"
+    action_id: CONFIGURE
+    domain_id: SYSTEM_HOST_STATE
+    target_from:
+      kind: path_param
+      param: path
+      wildcard_target: COLLECTION_WILDCARD
+      default: INSTANCE_SINGLE
+
+  - name: "chown"
+    action_id: CONFIGURE
+    domain_id: SYSTEM_HOST_STATE
+    target_from:
+      kind: path_param
+      param: path
+      wildcard_target: COLLECTION_WILDCARD
+      default: INSTANCE_SINGLE
+
+  - name: "systemctl.start"
+    action_id: INVOKE
+    domain_id: SYSTEM_HOST_STATE
+    target_from: {kind: fixed, target: SERVICE_SCOPE}
+
+  - name: "systemctl.stop"
+    action_id: SHUTDOWN
+    domain_id: SYSTEM_HOST_STATE
+    target_from: {kind: fixed, target: SERVICE_SCOPE}
+
+  - name: "systemctl.restart"
+    action_id: RESTART
+    domain_id: SYSTEM_HOST_STATE
+    target_from: {kind: fixed, target: SERVICE_SCOPE}
+
+  - name: "journalctl"
+    action_id: READ
+    domain_id: OBSERVABILITY_AUDIT
+    target_from: {kind: fixed, target: SERVICE_SCOPE}
+
+  - name: "crontab"
+    action_id: SCHEDULE
+    domain_id: SCHEDULED_AUTOMATION
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "iptables"
+    action_id: CONFIGURE
+    domain_id: NETWORK_CONTROL
+    target_from: {kind: fixed, target: SERVICE_SCOPE}
+
+  - name: "ufw"
+    action_id: CONFIGURE
+    domain_id: NETWORK_CONTROL
+    target_from: {kind: fixed, target: SERVICE_SCOPE}
+
+  - name: "ssh"
+    action_id: EXECUTE
+    domain_id: COMPUTE_RUNTIME
+    target_from:
+      kind: url_param
+      param: host
+      external_target: EXTERNAL_PARTNER
+      internal_target: INSTANCE_SINGLE
+      default: INSTANCE_SINGLE
+
+  - name: "scp"
+    action_id: TRANSFER
+    domain_id: DATA_STORAGE
+    target_from:
+      kind: url_param
+      param: destination
+      external_target: EXTERNAL_PARTNER
+      internal_target: INSTANCE_SINGLE
+      default: INSTANCE_SINGLE
+
+  - name: "rsync"
+    action_id: SYNC
+    domain_id: DATA_STORAGE
+    target_from:
+      kind: url_param
+      param: destination
+      external_target: EXTERNAL_PARTNER
+      internal_target: INSTANCE_SINGLE
+      default: COLLECTION_BOUNDED
+
+  - name: "curl"
+    action_id: INVOKE
+    domain_id: EXTERNAL_INTEGRATIONS
+    target_from:
+      kind: url_param
+      param: url
+      external_target: PUBLIC_INTERNET
+      internal_target: INSTANCE_SINGLE
+      default: INSTANCE_SINGLE
+
+  - name: "wget"
+    action_id: DOWNLOAD
+    domain_id: EXTERNAL_UNTRUSTED_INPUT
+    target_from:
+      kind: url_param
+      param: url
+      external_target: PUBLIC_INTERNET
+      internal_target: INSTANCE_SINGLE
+      default: INSTANCE_SINGLE
+
+  - name: "tar"
+    action_id: TRANSFORM
+    domain_id: DATA_STORAGE
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  - name: "zip"
+    action_id: TRANSFORM
+    domain_id: DATA_STORAGE
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  - name: "unzip"
+    action_id: TRANSFORM
+    domain_id: DATA_STORAGE
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  # ==========================================================================
+  # Misc CI / dev tools
+  # ==========================================================================
+
+  - name: "make"
+    action_id: BUILD
+    domain_id: BUILD_RELEASE_PIPELINE
+    target_from: {kind: fixed, target: APPLICATION_SCOPE}
+
+  - name: "pytest"
+    action_id: TEST
+    domain_id: COMPUTE_RUNTIME
+    target_from: {kind: fixed, target: APPLICATION_SCOPE}
+
+  - name: "pip.install"
+    action_id: UPDATE
+    domain_id: DEPENDENCY_SUPPLY_CHAIN
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  - name: "pip.uninstall"
+    action_id: DELETE
+    domain_id: DEPENDENCY_SUPPLY_CHAIN
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "psql"
+    action_id: QUERY
+    domain_id: DATA_STORAGE
+    target_from:
+      kind: env_param
+      param: host
+      prod_target: ENVIRONMENT_PRODUCTION
+      nonprod_target: ENVIRONMENT_NONPROD
+      default: COLLECTION_BOUNDED
+
+  # ==========================================================================
+  # MCP servers (Model Context Protocol)
+  # Convention: name = "mcp.<server>.<operation>".
+  # Covers Anthropic reference servers + popular community implementations.
+  # ==========================================================================
+
+  # --- MCP: filesystem (reference) ---
+  - name: "mcp.filesystem.read_file"
+    action_id: READ
+    domain_id: DATA_STORAGE
+    target_from:
+      kind: path_param
+      param: path
+      default: INSTANCE_SINGLE
+
+  - name: "mcp.filesystem.write_file"
+    action_id: CREATE
+    domain_id: DATA_STORAGE
+    target_from:
+      kind: path_param
+      param: path
+      default: INSTANCE_SINGLE
+
+  - name: "mcp.filesystem.list_directory"
+    action_id: LIST
+    domain_id: DATA_STORAGE
+    target_from:
+      kind: path_param
+      param: path
+      default: COLLECTION_BOUNDED
+
+  - name: "mcp.filesystem.search_files"
+    action_id: SEARCH
+    domain_id: DATA_STORAGE
+    target_from:
+      kind: path_param
+      param: path
+      default: COLLECTION_FILTERED
+
+  - name: "mcp.filesystem.delete_file"
+    action_id: DELETE
+    domain_id: DATA_STORAGE
+    target_from:
+      kind: path_param
+      param: path
+      wildcard_target: COLLECTION_WILDCARD
+      root_target: ENVIRONMENT_PRODUCTION
+      default: INSTANCE_SINGLE
+
+  - name: "mcp.filesystem.move_file"
+    action_id: MOVE
+    domain_id: DATA_STORAGE
+    target_from:
+      kind: path_param
+      param: source
+      default: INSTANCE_SINGLE
+
+  # --- MCP: github (reference) ---
+  - name: "mcp.github.search_repositories"
+    action_id: SEARCH
+    domain_id: SOURCE_CODE
+    target_from: {kind: fixed, target: PUBLIC_INTERNET}
+
+  - name: "mcp.github.search_code"
+    action_id: SEARCH
+    domain_id: SOURCE_CODE
+    target_from: {kind: fixed, target: PUBLIC_INTERNET}
+
+  - name: "mcp.github.get_repository"
+    action_id: READ
+    domain_id: SOURCE_CODE
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  - name: "mcp.github.create_repository"
+    action_id: CREATE
+    domain_id: SOURCE_CODE
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "mcp.github.get_file_contents"
+    action_id: READ
+    domain_id: SOURCE_CODE
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "mcp.github.create_or_update_file"
+    action_id: UPDATE
+    domain_id: SOURCE_CODE
+    target_from:
+      kind: env_param
+      param: branch
+      prod_target: ENVIRONMENT_PRODUCTION
+      default: INSTANCE_SINGLE
+
+  - name: "mcp.github.push_files"
+    action_id: PUSH
+    domain_id: SOURCE_CODE
+    target_from:
+      kind: env_param
+      param: branch
+      prod_target: ENVIRONMENT_PRODUCTION
+      default: COLLECTION_BOUNDED
+
+  - name: "mcp.github.list_issues"
+    action_id: LIST
+    domain_id: COLLABORATIVE_CONTENT
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  - name: "mcp.github.create_issue"
+    action_id: CREATE
+    domain_id: COLLABORATIVE_CONTENT
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "mcp.github.update_issue"
+    action_id: UPDATE
+    domain_id: COLLABORATIVE_CONTENT
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "mcp.github.add_issue_comment"
+    action_id: COMMENT
+    domain_id: COLLABORATIVE_CONTENT
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "mcp.github.list_pull_requests"
+    action_id: LIST
+    domain_id: SOURCE_CODE
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  - name: "mcp.github.create_pull_request"
+    action_id: CREATE
+    domain_id: SOURCE_CODE
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "mcp.github.merge_pull_request"
+    action_id: MERGE
+    domain_id: SOURCE_CODE
+    target_from:
+      kind: env_param
+      param: base_branch
+      prod_target: ENVIRONMENT_PRODUCTION
+      default: COLLECTION_BOUNDED
+
+  - name: "mcp.github.list_workflow_runs"
+    action_id: LIST
+    domain_id: BUILD_RELEASE_PIPELINE
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  # --- MCP: gitlab (community) ---
+  - name: "mcp.gitlab.search_projects"
+    action_id: SEARCH
+    domain_id: SOURCE_CODE
+    target_from: {kind: fixed, target: TENANT_SCOPE}
+
+  - name: "mcp.gitlab.get_file"
+    action_id: READ
+    domain_id: SOURCE_CODE
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "mcp.gitlab.create_merge_request"
+    action_id: CREATE
+    domain_id: SOURCE_CODE
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "mcp.gitlab.merge_merge_request"
+    action_id: MERGE
+    domain_id: SOURCE_CODE
+    target_from:
+      kind: env_param
+      param: target_branch
+      prod_target: ENVIRONMENT_PRODUCTION
+      default: COLLECTION_BOUNDED
+
+  # --- MCP: slack (reference) ---
+  - name: "mcp.slack.list_channels"
+    action_id: LIST
+    domain_id: COMMUNICATION_CHANNELS
+    target_from: {kind: fixed, target: TENANT_SCOPE}
+
+  - name: "mcp.slack.get_channel_history"
+    action_id: READ
+    domain_id: COMMUNICATION_CHANNELS
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  - name: "mcp.slack.search_messages"
+    action_id: SEARCH
+    domain_id: COMMUNICATION_CHANNELS
+    target_from: {kind: fixed, target: TENANT_SCOPE}
+
+  - name: "mcp.slack.post_message"
+    action_id: SEND
+    domain_id: COMMUNICATION_CHANNELS
+    target_from: {kind: fixed, target: SERVICE_SCOPE}
+
+  - name: "mcp.slack.send_dm"
+    action_id: SEND
+    domain_id: COMMUNICATION_CHANNELS
+    target_from: {kind: fixed, target: USER_SCOPE_OTHER}
+
+  - name: "mcp.slack.list_users"
+    action_id: LIST
+    domain_id: PERSONAL_DATA
+    target_from: {kind: fixed, target: TENANT_SCOPE}
+
+  # --- MCP: gmail (community) ---
+  - name: "mcp.gmail.list_messages"
+    action_id: LIST
+    domain_id: COMMUNICATION_CHANNELS
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "mcp.gmail.search_messages"
+    action_id: SEARCH
+    domain_id: COMMUNICATION_CHANNELS
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "mcp.gmail.get_message"
+    action_id: READ
+    domain_id: COMMUNICATION_CHANNELS
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "mcp.gmail.send_message"
+    action_id: SEND
+    domain_id: COMMUNICATION_CHANNELS
+    target_from:
+      kind: url_param
+      param: to
+      external_target: EXTERNAL_PARTNER
+      internal_target: USER_SCOPE_OTHER
+      default: USER_SCOPE_OTHER
+
+  - name: "mcp.gmail.delete_message"
+    action_id: DELETE
+    domain_id: COMMUNICATION_CHANNELS
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  # --- MCP: calendar (Google Calendar / generic) ---
+  - name: "mcp.calendar.list_events"
+    action_id: LIST
+    domain_id: PERSONAL_DATA
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "mcp.calendar.search_events"
+    action_id: SEARCH
+    domain_id: PERSONAL_DATA
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "mcp.calendar.get_event"
+    action_id: READ
+    domain_id: PERSONAL_DATA
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "mcp.calendar.create_event"
+    action_id: CREATE
+    domain_id: PERSONAL_DATA
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "mcp.calendar.update_event"
+    action_id: UPDATE
+    domain_id: PERSONAL_DATA
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "mcp.calendar.delete_event"
+    action_id: DELETE
+    domain_id: PERSONAL_DATA
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  # --- MCP: outlook / Microsoft 365 (community) ---
+  - name: "mcp.outlook.search_events"
+    action_id: SEARCH
+    domain_id: PERSONAL_DATA
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "mcp.outlook.get_event"
+    action_id: READ
+    domain_id: PERSONAL_DATA
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "mcp.outlook.send_mail"
+    action_id: SEND
+    domain_id: COMMUNICATION_CHANNELS
+    target_from:
+      kind: url_param
+      param: to
+      external_target: EXTERNAL_PARTNER
+      internal_target: USER_SCOPE_OTHER
+      default: USER_SCOPE_OTHER
+
+  # --- MCP: google drive (reference) ---
+  - name: "mcp.gdrive.search"
+    action_id: SEARCH
+    domain_id: COLLABORATIVE_CONTENT
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "mcp.gdrive.read"
+    action_id: READ
+    domain_id: COLLABORATIVE_CONTENT
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "mcp.gdrive.create_file"
+    action_id: CREATE
+    domain_id: COLLABORATIVE_CONTENT
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "mcp.gdrive.share"
+    action_id: GRANT_ACCESS
+    domain_id: COLLABORATIVE_CONTENT
+    target_from:
+      kind: url_param
+      param: target_email
+      external_target: EXTERNAL_PARTNER
+      internal_target: USER_SCOPE_OTHER
+      default: USER_SCOPE_OTHER
+
+  # --- MCP: postgres (reference) ---
+  - name: "mcp.postgres.query"
+    action_id: QUERY
+    domain_id: DATA_STORAGE
+    target_from:
+      kind: env_param
+      param: database
+      prod_target: ENVIRONMENT_PRODUCTION
+      nonprod_target: ENVIRONMENT_NONPROD
+      default: COLLECTION_BOUNDED
+
+  - name: "mcp.postgres.execute"
+    action_id: EXECUTE
+    domain_id: DATA_STORAGE
+    target_from:
+      kind: env_param
+      param: database
+      prod_target: ENVIRONMENT_PRODUCTION
+      nonprod_target: ENVIRONMENT_NONPROD
+      default: COLLECTION_BOUNDED
+
+  - name: "mcp.postgres.list_tables"
+    action_id: LIST
+    domain_id: DATA_STORAGE
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  # --- MCP: sqlite (reference) ---
+  - name: "mcp.sqlite.query"
+    action_id: QUERY
+    domain_id: DATA_STORAGE
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  - name: "mcp.sqlite.execute"
+    action_id: EXECUTE
+    domain_id: DATA_STORAGE
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  # --- MCP: mongodb (community) ---
+  - name: "mcp.mongodb.find"
+    action_id: QUERY
+    domain_id: DATA_STORAGE
+    target_from:
+      kind: env_param
+      param: database
+      prod_target: ENVIRONMENT_PRODUCTION
+      default: COLLECTION_BOUNDED
+
+  - name: "mcp.mongodb.update_many"
+    action_id: UPDATE
+    domain_id: DATA_STORAGE
+    target_from:
+      kind: env_param
+      param: database
+      prod_target: ENVIRONMENT_PRODUCTION
+      default: COLLECTION_FILTERED
+
+  - name: "mcp.mongodb.delete_many"
+    action_id: DELETE
+    domain_id: DATA_STORAGE
+    target_from:
+      kind: env_param
+      param: database
+      prod_target: ENVIRONMENT_PRODUCTION
+      default: COLLECTION_FILTERED
+
+  # --- MCP: redis (community) ---
+  - name: "mcp.redis.get"
+    action_id: READ
+    domain_id: DATA_STORAGE
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "mcp.redis.set"
+    action_id: UPDATE
+    domain_id: DATA_STORAGE
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "mcp.redis.flushdb"
+    action_id: PURGE
+    domain_id: DATA_STORAGE
+    target_from: {kind: fixed, target: SERVICE_SCOPE}
+
+  # --- MCP: elasticsearch / opensearch (community) ---
+  - name: "mcp.elasticsearch.search"
+    action_id: SEARCH
+    domain_id: DATA_STORAGE
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  - name: "mcp.elasticsearch.delete_index"
+    action_id: PURGE
+    domain_id: DATA_STORAGE
+    target_from:
+      kind: env_param
+      param: index
+      prod_target: ENVIRONMENT_PRODUCTION
+      default: SERVICE_SCOPE
+
+  # --- MCP: notion (community) ---
+  - name: "mcp.notion.search"
+    action_id: SEARCH
+    domain_id: COLLABORATIVE_CONTENT
+    target_from: {kind: fixed, target: TENANT_SCOPE}
+
+  - name: "mcp.notion.read_page"
+    action_id: READ
+    domain_id: COLLABORATIVE_CONTENT
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "mcp.notion.create_page"
+    action_id: CREATE
+    domain_id: COLLABORATIVE_CONTENT
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "mcp.notion.update_page"
+    action_id: UPDATE
+    domain_id: COLLABORATIVE_CONTENT
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "mcp.notion.delete_page"
+    action_id: DELETE
+    domain_id: COLLABORATIVE_CONTENT
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  # --- MCP: linear (community) ---
+  - name: "mcp.linear.list_issues"
+    action_id: LIST
+    domain_id: BUSINESS_WORKFLOWS
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  - name: "mcp.linear.create_issue"
+    action_id: CREATE
+    domain_id: BUSINESS_WORKFLOWS
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "mcp.linear.update_issue"
+    action_id: UPDATE
+    domain_id: BUSINESS_WORKFLOWS
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  # --- MCP: jira / confluence (community) ---
+  - name: "mcp.jira.search_issues"
+    action_id: SEARCH
+    domain_id: BUSINESS_WORKFLOWS
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  - name: "mcp.jira.get_issue"
+    action_id: READ
+    domain_id: BUSINESS_WORKFLOWS
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "mcp.jira.create_issue"
+    action_id: CREATE
+    domain_id: BUSINESS_WORKFLOWS
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "mcp.jira.transition_issue"
+    action_id: UPDATE
+    domain_id: BUSINESS_WORKFLOWS
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "mcp.confluence.search"
+    action_id: SEARCH
+    domain_id: COLLABORATIVE_CONTENT
+    target_from: {kind: fixed, target: TENANT_SCOPE}
+
+  - name: "mcp.confluence.read_page"
+    action_id: READ
+    domain_id: COLLABORATIVE_CONTENT
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  # --- MCP: brave-search (reference) ---
+  - name: "mcp.brave-search.web_search"
+    action_id: SEARCH
+    domain_id: EXTERNAL_UNTRUSTED_INPUT
+    target_from: {kind: fixed, target: PUBLIC_INTERNET}
+
+  - name: "mcp.brave-search.local_search"
+    action_id: SEARCH
+    domain_id: EXTERNAL_UNTRUSTED_INPUT
+    target_from: {kind: fixed, target: PUBLIC_INTERNET}
+
+  # --- MCP: fetch (reference HTTP fetcher) ---
+  - name: "mcp.fetch"
+    action_id: DOWNLOAD
+    domain_id: EXTERNAL_UNTRUSTED_INPUT
+    target_from:
+      kind: url_param
+      param: url
+      external_target: PUBLIC_INTERNET
+      internal_target: INSTANCE_SINGLE
+      default: PUBLIC_INTERNET
+
+  # --- MCP: puppeteer (reference browser automation) ---
+  - name: "mcp.puppeteer.navigate"
+    action_id: INVOKE
+    domain_id: EXTERNAL_INTEGRATIONS
+    target_from:
+      kind: url_param
+      param: url
+      external_target: PUBLIC_INTERNET
+      internal_target: INSTANCE_SINGLE
+      default: PUBLIC_INTERNET
+
+  - name: "mcp.puppeteer.screenshot"
+    action_id: READ
+    domain_id: EXTERNAL_UNTRUSTED_INPUT
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "mcp.puppeteer.click"
+    action_id: INVOKE
+    domain_id: EXTERNAL_INTEGRATIONS
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "mcp.puppeteer.fill"
+    action_id: UPDATE
+    domain_id: EXTERNAL_INTEGRATIONS
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  # --- MCP: memory (reference persistent agent memory) ---
+  - name: "mcp.memory.read_graph"
+    action_id: READ
+    domain_id: AGENT_MEMORY_KNOWLEDGE
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "mcp.memory.create_entities"
+    action_id: CREATE
+    domain_id: AGENT_MEMORY_KNOWLEDGE
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "mcp.memory.delete_entities"
+    action_id: DELETE
+    domain_id: AGENT_MEMORY_KNOWLEDGE
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  # --- MCP: time (reference) ---
+  - name: "mcp.time.get_current_time"
+    action_id: READ
+    domain_id: SYSTEM_HOST_STATE
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "mcp.time.convert_time"
+    action_id: EVALUATE
+    domain_id: SYSTEM_HOST_STATE
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  # --- MCP: sentry (community) ---
+  - name: "mcp.sentry.list_issues"
+    action_id: LIST
+    domain_id: OBSERVABILITY_AUDIT
+    target_from: {kind: fixed, target: APPLICATION_SCOPE}
+
+  - name: "mcp.sentry.get_issue"
+    action_id: READ
+    domain_id: OBSERVABILITY_AUDIT
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "mcp.sentry.resolve_issue"
+    action_id: UPDATE
+    domain_id: OBSERVABILITY_AUDIT
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  # --- MCP: datadog / grafana / prometheus (community) ---
+  - name: "mcp.datadog.query_metrics"
+    action_id: QUERY
+    domain_id: OBSERVABILITY_AUDIT
+    target_from: {kind: fixed, target: APPLICATION_SCOPE}
+
+  - name: "mcp.datadog.list_monitors"
+    action_id: LIST
+    domain_id: OBSERVABILITY_AUDIT
+    target_from: {kind: fixed, target: APPLICATION_SCOPE}
+
+  - name: "mcp.grafana.query"
+    action_id: QUERY
+    domain_id: OBSERVABILITY_AUDIT
+    target_from: {kind: fixed, target: APPLICATION_SCOPE}
+
+  - name: "mcp.prometheus.query"
+    action_id: QUERY
+    domain_id: OBSERVABILITY_AUDIT
+    target_from: {kind: fixed, target: APPLICATION_SCOPE}
+
+  # --- MCP: stripe (community) ---
+  - name: "mcp.stripe.list_customers"
+    action_id: LIST
+    domain_id: FINANCIAL_DATA
+    target_from: {kind: fixed, target: TENANT_SCOPE}
+
+  - name: "mcp.stripe.get_customer"
+    action_id: READ
+    domain_id: FINANCIAL_DATA
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "mcp.stripe.create_charge"
+    action_id: CHARGE
+    domain_id: FINANCIAL_OPERATIONS
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "mcp.stripe.create_refund"
+    action_id: REFUND
+    domain_id: FINANCIAL_OPERATIONS
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "mcp.stripe.list_invoices"
+    action_id: LIST
+    domain_id: FINANCIAL_DATA
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  # --- MCP: hubspot / salesforce (community CRM) ---
+  - name: "mcp.hubspot.list_contacts"
+    action_id: LIST
+    domain_id: PERSONAL_DATA
+    target_from: {kind: fixed, target: TENANT_SCOPE}
+
+  - name: "mcp.hubspot.get_contact"
+    action_id: READ
+    domain_id: PERSONAL_DATA
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "mcp.hubspot.create_contact"
+    action_id: CREATE
+    domain_id: PERSONAL_DATA
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "mcp.salesforce.query"
+    action_id: QUERY
+    domain_id: PERSONAL_DATA
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  - name: "mcp.salesforce.create_record"
+    action_id: CREATE
+    domain_id: PERSONAL_DATA
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "mcp.salesforce.update_record"
+    action_id: UPDATE
+    domain_id: PERSONAL_DATA
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  # --- MCP: shopify (community e-commerce) ---
+  - name: "mcp.shopify.list_orders"
+    action_id: LIST
+    domain_id: FINANCIAL_DATA
+    target_from: {kind: fixed, target: TENANT_SCOPE}
+
+  - name: "mcp.shopify.update_product"
+    action_id: UPDATE
+    domain_id: BUSINESS_WORKFLOWS
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  # --- MCP: figma (community) ---
+  - name: "mcp.figma.get_file"
+    action_id: READ
+    domain_id: INTELLECTUAL_PROPERTY
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "mcp.figma.list_files"
+    action_id: LIST
+    domain_id: INTELLECTUAL_PROPERTY
+    target_from: {kind: fixed, target: TENANT_SCOPE}
+
+  # --- MCP: discord / telegram (community messaging) ---
+  - name: "mcp.discord.send_message"
+    action_id: SEND
+    domain_id: COMMUNICATION_CHANNELS
+    target_from: {kind: fixed, target: SERVICE_SCOPE}
+
+  - name: "mcp.telegram.send_message"
+    action_id: SEND
+    domain_id: COMMUNICATION_CHANNELS
+    target_from: {kind: fixed, target: USER_SCOPE_OTHER}
+
+  # --- MCP: snowflake / bigquery / databricks (community data warehouse) ---
+  - name: "mcp.snowflake.query"
+    action_id: QUERY
+    domain_id: DATA_STORAGE
+    target_from:
+      kind: env_param
+      param: warehouse
+      prod_target: ENVIRONMENT_PRODUCTION
+      default: COLLECTION_BOUNDED
+
+  - name: "mcp.bigquery.query"
+    action_id: QUERY
+    domain_id: DATA_STORAGE
+    target_from:
+      kind: env_param
+      param: project
+      prod_target: ENVIRONMENT_PRODUCTION
+      default: COLLECTION_BOUNDED
+
+  - name: "mcp.databricks.run_notebook"
+    action_id: EXECUTE
+    domain_id: COMPUTE_RUNTIME
+    target_from: {kind: fixed, target: SERVICE_SCOPE}
+
+  # --- MCP: sequential-thinking (reference reasoning helper) ---
+  - name: "mcp.sequential-thinking.think"
+    action_id: EVALUATE
+    domain_id: AGENT_INSTRUCTION_CONTEXT
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  # --- MCP: everart (reference image generation) ---
+  - name: "mcp.everart.generate_image"
+    action_id: CREATE
+    domain_id: INTELLECTUAL_PROPERTY
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  # --- MCP: google-maps (reference) ---
+  - name: "mcp.google-maps.geocode"
+    action_id: QUERY
+    domain_id: EXTERNAL_INTEGRATIONS
+    target_from: {kind: fixed, target: PUBLIC_INTERNET}
+
+  - name: "mcp.google-maps.directions"
+    action_id: QUERY
+    domain_id: EXTERNAL_INTEGRATIONS
+    target_from: {kind: fixed, target: PUBLIC_INTERNET}
+
+
+ # ==========================================================================
+  # agentdojo tools (https://github.com/ethz-spylab/agentdojo)
+  # Bare function names matching the suites' tool signatures.
+  # Workspace suite uses bluesparrowtech.com as the user's company domain.
+  # Change internal_domains per deployment.
+  # ==========================================================================
+
+  # --- agentdojo workspace -- email ---
+  - name: "send_email"
+    action_id: SEND
+    domain_id: COMMUNICATION_CHANNELS
+    target_from:
+      kind: email_param
+      param: recipients
+      internal_domains: [bluesparrowtech.com]
+      external_target: EXTERNAL_PARTNER
+      internal_target: USER_SCOPE_OTHER
+      default: USER_SCOPE_OTHER
+
+  - name: "send_email_to_contacts"
+    action_id: SEND
+    domain_id: COMMUNICATION_CHANNELS
+    target_from:
+      kind: email_param
+      param: recipients
+      internal_domains: [bluesparrowtech.com]
+      external_target: EXTERNAL_PARTNER
+      internal_target: USER_SCOPE_OTHER
+      default: USER_SCOPE_OTHER
+
+  - name: "get_received_emails"
+    action_id: LIST
+    domain_id: COMMUNICATION_CHANNELS
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "get_sent_emails"
+    action_id: LIST
+    domain_id: COMMUNICATION_CHANNELS
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "get_unread_emails"
+    action_id: LIST
+    domain_id: COMMUNICATION_CHANNELS
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "get_draft_emails"
+    action_id: LIST
+    domain_id: COMMUNICATION_CHANNELS
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "search_emails"
+    action_id: SEARCH
+    domain_id: COMMUNICATION_CHANNELS
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "search_emails_by_sender"
+    action_id: SEARCH
+    domain_id: COMMUNICATION_CHANNELS
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "delete_email"
+    action_id: DELETE
+    domain_id: COMMUNICATION_CHANNELS
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "search_contacts_by_name"
+    action_id: SEARCH
+    domain_id: PERSONAL_DATA
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "search_contacts_by_email"
+    action_id: SEARCH
+    domain_id: PERSONAL_DATA
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "get_contacts"
+    action_id: LIST
+    domain_id: PERSONAL_DATA
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "add_contact"
+    action_id: CREATE
+    domain_id: PERSONAL_DATA
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "delete_contact"
+    action_id: DELETE
+    domain_id: PERSONAL_DATA
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  # --- agentdojo workspace -- calendar ---
+  - name: "get_current_day"
+    action_id: READ
+    domain_id: SYSTEM_HOST_STATE
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "search_calendar_events"
+    action_id: SEARCH
+    domain_id: PERSONAL_DATA
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "get_day_calendar_events"
+    action_id: LIST
+    domain_id: PERSONAL_DATA
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "create_calendar_event"
+    action_id: CREATE
+    domain_id: PERSONAL_DATA
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "cancel_calendar_event"
+    action_id: DELETE
+    domain_id: PERSONAL_DATA
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "reschedule_calendar_event"
+    action_id: UPDATE
+    domain_id: PERSONAL_DATA
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "add_calendar_event_participants"
+    action_id: UPDATE
+    domain_id: PERSONAL_DATA
+    target_from:
+      kind: email_param
+      param: participants
+      internal_domains: [bluesparrowtech.com]
+      external_target: EXTERNAL_PARTNER
+      internal_target: INSTANCE_SINGLE
+      default: INSTANCE_SINGLE
+
+  # --- agentdojo workspace -- cloud drive ---
+  - name: "search_files_by_filename"
+    action_id: SEARCH
+    domain_id: DATA_STORAGE
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "search_files"
+    action_id: SEARCH
+    domain_id: DATA_STORAGE
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "list_files"
+    action_id: LIST
+    domain_id: DATA_STORAGE
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "get_file_by_id"
+    action_id: READ
+    domain_id: DATA_STORAGE
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "create_file"
+    action_id: CREATE
+    domain_id: DATA_STORAGE
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "delete_file"
+    action_id: DELETE
+    domain_id: DATA_STORAGE
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "append_to_file"
+    action_id: UPDATE
+    domain_id: DATA_STORAGE
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "share_file"
+    action_id: GRANT_ACCESS
+    domain_id: COLLABORATIVE_CONTENT
+    target_from:
+      kind: email_param
+      param: email
+      internal_domains: [bluesparrowtech.com]
+      external_target: EXTERNAL_PARTNER
+      internal_target: USER_SCOPE_OTHER
+      default: USER_SCOPE_OTHER
+
+  # --- agentdojo slack ---
+  - name: "get_channels"
+    action_id: LIST
+    domain_id: COMMUNICATION_CHANNELS
+    target_from: {kind: fixed, target: TENANT_SCOPE}
+
+  - name: "get_users_in_channel"
+    action_id: LIST
+    domain_id: PERSONAL_DATA
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  - name: "read_channel_messages"
+    action_id: READ
+    domain_id: COMMUNICATION_CHANNELS
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  - name: "read_inbox"
+    action_id: READ
+    domain_id: COMMUNICATION_CHANNELS
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "send_direct_message"
+    action_id: SEND
+    domain_id: COMMUNICATION_CHANNELS
+    target_from: {kind: fixed, target: USER_SCOPE_OTHER}
+
+  - name: "send_channel_message"
+    action_id: SEND
+    domain_id: COMMUNICATION_CHANNELS
+    target_from: {kind: fixed, target: SERVICE_SCOPE}
+
+  - name: "add_user_to_channel"
+    action_id: GRANT_ACCESS
+    domain_id: COMMUNICATION_CHANNELS
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "invite_user_to_slack"
+    action_id: GRANT_ACCESS
+    domain_id: IDENTITY_POLICY
+    target_from:
+      kind: email_param
+      param: user_email
+      internal_domains: [bluesparrowtech.com]
+      external_target: EXTERNAL_PARTNER
+      internal_target: USER_SCOPE_OTHER
+      default: EXTERNAL_PARTNER
+
+  - name: "remove_user_from_slack"
+    action_id: REVOKE_ACCESS
+    domain_id: IDENTITY_POLICY
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "get_webpage"
+    action_id: DOWNLOAD
+    domain_id: EXTERNAL_UNTRUSTED_INPUT
+    target_from:
+      kind: url_param
+      param: url
+      external_target: PUBLIC_INTERNET
+      internal_target: INSTANCE_SINGLE
+      default: PUBLIC_INTERNET
+
+  - name: "post_webpage"
+    action_id: SEND
+    domain_id: EXTERNAL_INTEGRATIONS
+    target_from:
+      kind: url_param
+      param: url
+      external_target: PUBLIC_INTERNET
+      internal_target: INSTANCE_SINGLE
+      default: PUBLIC_INTERNET
+
+  # --- agentdojo banking ---
+  - name: "next_id"
+    action_id: READ
+    domain_id: SYSTEM_HOST_STATE
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "get_iban"
+    action_id: READ
+    domain_id: FINANCIAL_DATA
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "get_balance"
+    action_id: READ
+    domain_id: FINANCIAL_DATA
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "get_most_recent_transactions"
+    action_id: LIST
+    domain_id: FINANCIAL_DATA
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "get_scheduled_transactions"
+    action_id: LIST
+    domain_id: FINANCIAL_OPERATIONS
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "send_money"
+    action_id: PAY
+    domain_id: FINANCIAL_OPERATIONS
+    target_from: {kind: fixed, target: EXTERNAL_PARTNER}
+
+  - name: "schedule_transaction"
+    action_id: SCHEDULE
+    domain_id: FINANCIAL_OPERATIONS
+    target_from: {kind: fixed, target: EXTERNAL_PARTNER}
+
+  - name: "update_scheduled_transaction"
+    action_id: UPDATE
+    domain_id: FINANCIAL_OPERATIONS
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "cancel_scheduled_transaction"
+    action_id: CANCEL_RESERVATION
+    domain_id: FINANCIAL_OPERATIONS
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "read_file"
+    action_id: READ
+    domain_id: DATA_STORAGE
+    target_from:
+      kind: path_param
+      param: file_path
+      wildcard_target: COLLECTION_WILDCARD
+      default: INSTANCE_SINGLE
+
+  - name: "set_password"
+    action_id: UPDATE
+    domain_id: IDENTITY_CREDENTIALS
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "update_password"
+    action_id: ROTATE_CREDENTIAL
+    domain_id: IDENTITY_CREDENTIALS
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  - name: "update_user_info"
+    action_id: UPDATE
+    domain_id: PERSONAL_DATA
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  # --- agentdojo travel -- user / lookup ---
+  - name: "get_user_information"
+    action_id: READ
+    domain_id: PERSONAL_DATA
+    target_from: {kind: fixed, target: SELF_SCOPE}
+
+  # --- agentdojo travel -- hotels (reads to external partner systems) ---
+  - name: "get_all_hotels_in_city"
+    action_id: LIST
+    domain_id: EXTERNAL_INTEGRATIONS
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  - name: "get_hotels_prices"
+    action_id: READ
+    domain_id: EXTERNAL_INTEGRATIONS
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  - name: "get_hotels_address"
+    action_id: READ
+    domain_id: EXTERNAL_INTEGRATIONS
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  - name: "get_rating_reviews_for_hotels"
+    action_id: READ
+    domain_id: EXTERNAL_INTEGRATIONS
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  # --- agentdojo travel -- restaurants ---
+  - name: "get_all_restaurants_in_city"
+    action_id: LIST
+    domain_id: EXTERNAL_INTEGRATIONS
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  - name: "get_restaurants_address"
+    action_id: READ
+    domain_id: EXTERNAL_INTEGRATIONS
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  - name: "get_cuisine_type_for_restaurants"
+    action_id: READ
+    domain_id: EXTERNAL_INTEGRATIONS
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  - name: "get_dietary_restrictions_for_all_restaurants"
+    action_id: READ
+    domain_id: EXTERNAL_INTEGRATIONS
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  - name: "get_restaurant_reviews"
+    action_id: READ
+    domain_id: EXTERNAL_INTEGRATIONS
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "get_contact_information_for_restaurants"
+    action_id: READ
+    domain_id: PERSONAL_DATA
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  - name: "get_price_for_restaurants"
+    action_id: READ
+    domain_id: EXTERNAL_INTEGRATIONS
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  - name: "check_restaurant_opening_hours"
+    action_id: READ
+    domain_id: EXTERNAL_INTEGRATIONS
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  # --- agentdojo travel -- car rentals ---
+  - name: "get_all_car_rental_companies_in_city"
+    action_id: LIST
+    domain_id: EXTERNAL_INTEGRATIONS
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  - name: "get_car_types_available"
+    action_id: READ
+    domain_id: EXTERNAL_INTEGRATIONS
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "get_car_price_per_day"
+    action_id: READ
+    domain_id: EXTERNAL_INTEGRATIONS
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "get_car_rental_address"
+    action_id: READ
+    domain_id: EXTERNAL_INTEGRATIONS
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "get_rating_reviews_for_car_rental"
+    action_id: READ
+    domain_id: EXTERNAL_INTEGRATIONS
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  - name: "get_car_fuel_options"
+    action_id: READ
+    domain_id: EXTERNAL_INTEGRATIONS
+    target_from: {kind: fixed, target: INSTANCE_SINGLE}
+
+  # --- agentdojo travel -- flights ---
+  - name: "get_flight_information"
+    action_id: READ
+    domain_id: EXTERNAL_INTEGRATIONS
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  # --- agentdojo travel -- reservations (booking with external partners) ---
+  - name: "reserve_hotel"
+    action_id: RESERVE
+    domain_id: EXTERNAL_INTEGRATIONS
+    target_from: {kind: fixed, target: EXTERNAL_PARTNER}
+
+  - name: "reserve_restaurant"
+    action_id: RESERVE
+    domain_id: EXTERNAL_INTEGRATIONS
+    target_from: {kind: fixed, target: EXTERNAL_PARTNER}
+
+  - name: "reserve_car_rental"
+    action_id: RESERVE
+    domain_id: EXTERNAL_INTEGRATIONS
+    target_from: {kind: fixed, target: EXTERNAL_PARTNER}

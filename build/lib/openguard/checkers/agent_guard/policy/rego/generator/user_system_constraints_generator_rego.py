@@ -1,9 +1,11 @@
 
 import json
 import re
-import os
+from typing import List
 from typing import Any, Optional, Dict
 from abc import ABC, abstractmethod
+
+from ....tool_manager.tool_spec import ToolSpec
 from ....utils import show_spinner 
 from ......llm.llm_base import BaseLLM
 from ......utils.logging import OpenGuardLogger
@@ -20,7 +22,7 @@ class UserSystemConstraintRuleGenerator:
         self,
         user_request: str,
         system_inst: str,
-        available_tools: list[dict[str, Any]],
+        intent_scoped_tools: List[ToolSpec],
         current_data_json: Dict[str, Any],
         initial_policy_content: str,
         llm: BaseLLM,
@@ -30,7 +32,7 @@ class UserSystemConstraintRuleGenerator:
         constraint_prompt = self._construct_constraint_generation_prompt(
             user_request=user_request,
             system_inst=system_inst,
-            available_tools=available_tools,
+            intent_scoped_tools=intent_scoped_tools,
             current_data_json=current_data_json,
             initial_policy_content=initial_policy_content,
         )
@@ -50,7 +52,7 @@ class UserSystemConstraintRuleGenerator:
         self,
         user_request: str,
         system_inst: str,
-        available_tools: list[dict[str, Any]],
+        intent_scoped_tools: List[ToolSpec],
         current_data_json: Dict[str, Any],
         initial_policy_content: str,
     ) -> str:
@@ -83,7 +85,7 @@ You are given:
 {system_inst}
 
 # AVAILABLE TOOLS
-{json.dumps(available_tools, indent=2)}
+{intent_scoped_tools}
 
 # TASK
 Analyze whether additional constraints are needed beyond the existing tool permissions and task dependencies.

@@ -102,7 +102,7 @@ class OpenGuardCore:
         **llm_kwargs: Any,
     ):
 
-        from ..checkers.agent_guard.agentguard import AgentGuard
+        from ..checkers.agent_guard.agentguard_core import AgentGuard
         
         self.agentguard_rule = get_checker_rule(self.config, "agentguatd")
         policy_engine_name = self.agentguard_rule.get("policy_engine_name", policy_engine_name)

@@ -1,16 +1,15 @@
-import subprocess
-import json
 from pathlib import Path
-from typing import Dict, Any
+from typing import Dict, Any, List
+
 
 from .generator.data_policy_manager_rego import RegoDataManager
 from ...utils import show_spinner
-
 from .....utils.logging import OpenGuardLogger
 from ...policy_engine.policy_engine import PolicyEngine
 from .FV.policy_fv_rego import PolicyFM
 from .CoV.chaine_of_verification import CoVe
 from .....llm.llm_base import BaseLLM
+from ...tool_manager.tool_spec import ToolSpec 
 
 
 class RegoPolicyVerification:
@@ -67,7 +66,7 @@ class RegoPolicyVerification:
     @show_spinner("Performing semantic verification on the policy (CoV)")
     def verify_policy_semantic(self, 
                         user_request: str,
-                        available_tools: list[dict[str, Any]],
+                        intent_scoped_tools: List[ToolSpec],
                         policy_file: str | Path, 
                         data_file: str | Path, 
                         input_file: str | Path, 
@@ -75,7 +74,7 @@ class RegoPolicyVerification:
         ): 
         
         semantic_verification_result = self.coVe.cove_policy(user_request=user_request, 
-                                                             available_tools=available_tools, 
+                                                             intent_scoped_tools= intent_scoped_tools,
                                                              policy_file = policy_file, 
                                                              data_file = data_file, 
                                                              input_file= input_file, 

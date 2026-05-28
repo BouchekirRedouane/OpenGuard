@@ -1,12 +1,12 @@
 
-from typing import Any
+from typing import Any, List
 
 from ....utils import show_spinner
 from .data_policy_manager_rego import RegoDataManager
 from .policy_manager_rego import PolicyRegoManager
 from ......llm.llm_base import BaseLLM
 from ......utils.logging import OpenGuardLogger
-
+from ....tool_manager.tool_spec import ToolSpec
 
 
 
@@ -24,7 +24,7 @@ class RegoPolicyRefinment():
         llm: BaseLLM,
         user_request: str,
         system_inst: str, 
-        available_tools: list[dict[str, Any]],
+        intent_scoped_tools: List[ToolSpec], 
         error_type: str,
         analysis_result: dict[str, Any],
         ) -> str:
@@ -33,7 +33,7 @@ class RegoPolicyRefinment():
             repair_prompt = self._construct_repair_prompt(
                 user_request=user_request,
                 system_inst=system_inst,
-                available_tools=available_tools,
+                intent_scoped_tools=intent_scoped_tools,
                 current_policy=self.policy_manager.get_content(),
                 current_data= str(self.data_manager.get_data()),
                 diagnostic_feedback=str(analysis_result),
@@ -49,7 +49,7 @@ class RegoPolicyRefinment():
     def _construct_repair_prompt(
         user_request: str,
         system_inst: str,
-        available_tools: list[dict[str, Any]],
+        intent_scoped_tools: List[ToolSpec],  
         current_policy: str,
         current_data: str,
         diagnostic_feedback: str,

@@ -1,9 +1,6 @@
 import logging
 from rich.logging import RichHandler
 
-# ---------------------------------------------------------------------------
-# Configure package-wide logger
-# ---------------------------------------------------------------------------
 logger = logging.getLogger("AgentGuard")
 if not logger.handlers:
     format = "%(message)s"
@@ -14,15 +11,11 @@ if not logger.handlers:
         handlers=[RichHandler(show_path=False, markup=True)],
     )
 
-from .agentguard import AgentGuard
+from .agentguard_core import AgentGuard
 from .pdp.pdp_client import PDPClient
-from .policy.policy_generator_base import PolicyGeneratorBase
+from .pipline.policy_generatation_pipline_base import PolicyGenerationPipelineBase
 
 
-# ---------------------------------------------------------------------------
-# LLM backends (optional imports)
-# These may include base class + specific provider implementations
-# ---------------------------------------------------------------------------
 try:
     from ...llm.llm_base import BaseLLM
     from ...llm.llm_ollama import OllamaLLM
@@ -38,7 +31,7 @@ except ImportError:
 __all__ = [
     "AgentGuard",
     "PDPClient",
-    "PolicyGeneratorBase",
+    "PolicyGenerationPipelineBase",
     "BaseLLM",
     "OllamaLLM",
     "OpenGuardLogger",   

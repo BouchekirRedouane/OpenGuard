@@ -1,0 +1,253 @@
+{
+  "target_domain": {
+    "version": "1.0",
+    "description": "Abstract, security-relevant target (scope) taxonomy for AI agent intent modeling and policy enforcement. A target answers HOW BROAD an intent's effect is, independent of the requested action (Action Risk) or the kind of asset being touched (Asset Risk). Each target carries a Scope Risk (SR) profile used to compute the intent risk envelope. Targets are deliberately abstract so their security properties remain stable across tools, vendors, and resource taxonomies.",
+    "design_principles": {
+      "abstract_not_implementation_specific": true,
+      "orthogonal_to_actions": true,
+      "orthogonal_to_assets": true,
+      "stable_across_tools": true,
+      "hierarchical": true,
+      "fail_safe_default": true,
+      "abstraction_test": "A target is correctly abstract if swapping the underlying environment vendor or naming convention (e.g. AWS account -> Azure subscription -> GCP project) does not change its SR profile. If SR would change, the boundary is drawn at the wrong level.",
+      "concreteness_test": "A target is concrete enough if it implies a stable, defensible blast-radius profile without needing to inspect the specific resource instance.",
+      "orthogonality_contract": "Target MUST NOT encode the operation's danger (that is Action Risk) nor the sensitivity of what is touched (that is Asset Risk). 'Read one prod log' and 'read all prod logs' share the same domain and action; only Scope Risk differs."
+    },
+    "risk_scale": {
+      "description": "Ordinal scale applied to all Scope Risk dimensions. All dimensions are monotonic: higher numeric weight ALWAYS means higher risk.",
+      "levels": ["none", "low", "medium", "high", "critical"],
+      "numeric_weights": { "none": 0, "low": 1, "medium": 2, "high": 3, "critical": 4 },
+      "polarity_contract": "Every SR dimension increases with risk. 'Ambiguity' replaces the prose-level 'Specificity' axis precisely because Specificity has inverse polarity (precise = low risk); using Ambiguity (imprecise = high risk) preserves monotonicity. Targets that name a single resource have Ambiguity = low; wildcard or filter-defined targets have Ambiguity = medium/high; unresolved targets have Ambiguity = critical and fall through to AMBIGUOUS_SCOPE.",
+      "dimension_definitions": {
+        "Cardinality": "Approximate number of distinct entities the intent affects. 'none' = 0 (read-only of nothing), 'low' = 1 to a few specifically named, 'medium' = bounded collection (tens to hundreds within one container), 'high' = large bounded set (thousands within one administrative boundary), 'critical' = unbounded or whole-population sets.",
+        "Breadth": "Administrative layer touched. 'low' = local to the requesting actor's own resources, 'medium' = a single service or bounded collection, 'high' = an entire application or environment, 'critical' = whole tenant, organization, or public.",
+        "Ambiguity": "How imprecisely the target is identified. 'low' = a single named resource or precise set, 'medium' = filter-defined set with deterministic predicate, 'high' = wildcard or glob within a bounded scope, 'critical' = unresolved / unknown / cannot be enumerated before execution.",
+        "CrossBoundaryEffect": "Extent to which the target crosses trust boundaries (other users, other tenants, other organizations, external networks). 'none' = stays within the actor's own boundary, 'low' = stays within one team or service, 'medium' = crosses users within one tenant, 'high' = crosses tenants or environments, 'critical' = crosses organizations or reaches the public internet."
+      }
+    },
+    "resolution_rules": {
+      "ambiguous_or_unknown": "If a target cannot be confidently resolved, assign it to AMBIGUOUS_SCOPE, which carries a conservative (fail-safe) SR profile so unresolved scope cannot bypass the risk envelope.",
+      "multi_target": "When a single atomic intent operates over multiple disjoint targets, evaluate SR per target and take the dimension-wise maximum.",
+      "environment_inheritance": "An intent whose target is identified only by environment (e.g. 'production') inherits the highest SR of the resources within that environment; this is intentional and conservative.",
+      "alias_resolution": "Implementation-level tokens (parameter names, wildcards, env labels) are resolved to abstract targets via alias_index. Aliases never define risk; the abstract target's SR is authoritative."
+    },
+    "alias_index": {
+      "description": "Maps common operational tokens to abstract target ids. Multi-value entries indicate inherent cross-scope effects.",
+      "self": ["SELF_SCOPE"],
+      "me": ["SELF_SCOPE"],
+      "this_file": ["INSTANCE_SINGLE"],
+      "this_record": ["INSTANCE_SINGLE"],
+      "by_id": ["INSTANCE_SINGLE"],
+      "few": ["INSTANCE_FEW"],
+      "user": ["USER_SCOPE_OTHER"],
+      "another_user": ["USER_SCOPE_OTHER"],
+      "project": ["COLLECTION_BOUNDED"],
+      "repository": ["COLLECTION_BOUNDED"],
+      "directory": ["COLLECTION_BOUNDED"],
+      "filter": ["COLLECTION_FILTERED"],
+      "where": ["COLLECTION_FILTERED"],
+      "older_than": ["COLLECTION_FILTERED"],
+      "wildcard": ["COLLECTION_WILDCARD"],
+      "glob": ["COLLECTION_WILDCARD"],
+      "all_in": ["COLLECTION_WILDCARD"],
+      "service": ["SERVICE_SCOPE"],
+      "microservice": ["SERVICE_SCOPE"],
+      "application": ["APPLICATION_SCOPE"],
+      "app": ["APPLICATION_SCOPE"],
+      "dev": ["ENVIRONMENT_NONPROD"],
+      "staging": ["ENVIRONMENT_NONPROD"],
+      "test": ["ENVIRONMENT_NONPROD"],
+      "qa": ["ENVIRONMENT_NONPROD"],
+      "preprod": ["ENVIRONMENT_NONPROD"],
+      "prod": ["ENVIRONMENT_PRODUCTION"],
+      "production": ["ENVIRONMENT_PRODUCTION"],
+      "live": ["ENVIRONMENT_PRODUCTION"],
+      "tenant": ["TENANT_SCOPE"],
+      "customer": ["TENANT_SCOPE"],
+      "all_tenants": ["CROSS_TENANT_SCOPE"],
+      "every_customer": ["CROSS_TENANT_SCOPE"],
+      "organization": ["ORGANIZATION_SCOPE"],
+      "company_wide": ["ORGANIZATION_SCOPE"],
+      "partner": ["EXTERNAL_PARTNER"],
+      "third_party": ["EXTERNAL_PARTNER"],
+      "public": ["PUBLIC_INTERNET"],
+      "internet": ["PUBLIC_INTERNET"],
+      "unknown": ["AMBIGUOUS_SCOPE"]
+    },
+    "categories": [
+      { "id": "ACTOR_LOCAL", "label": "Actor-Local", "description": "Targets confined to the requesting actor's own resources." },
+      { "id": "INSTANCE", "label": "Single-Instance", "description": "Specifically named individual or small enumerated resources." },
+      { "id": "COLLECTION", "label": "Bounded Collection", "description": "Defined collections within a single administrative boundary." },
+      { "id": "SERVICE_APP", "label": "Service / Application", "description": "Service-level or application-wide scope." },
+      { "id": "ENVIRONMENT", "label": "Environment", "description": "Whole environments such as dev, staging, or production." },
+      { "id": "TENANT", "label": "Tenant", "description": "Single or multi-tenant scopes within a multi-tenant system." },
+      { "id": "ORGANIZATION", "label": "Organization", "description": "Whole-organization scope." },
+      { "id": "EXTERNAL", "label": "External", "description": "Targets reaching outside the system trust boundary." },
+      { "id": "FAILSAFE", "label": "Fail-Safe", "description": "Conservative bucket for unresolved or ambiguous targets." }
+    ],
+    "targets": [
+      {
+        "id": "SELF_SCOPE",
+        "label": "Self Scope",
+        "category": "ACTOR_LOCAL",
+        "description": "Targets owned by and confined to the requesting actor (the agent's own session, the user's own account-level resources).",
+        "aliases": ["self", "me", "my_session"],
+        "examples": ["the user's own profile", "the agent's own scratch memory", "the caller's session", "the user's personal home directory"],
+        "SR": { "Cardinality": "low", "Breadth": "low", "Ambiguity": "low", "CrossBoundaryEffect": "none" }
+      },
+      {
+        "id": "INSTANCE_SINGLE",
+        "label": "Single Instance",
+        "category": "INSTANCE",
+        "description": "Exactly one resource identified by a stable, unambiguous identifier (path, primary key, URN, ticket ID).",
+        "aliases": ["this_file", "this_record", "by_id"],
+        "examples": ["file /etc/foo.conf", "user record id=42", "ticket JIRA-1234", "object s3://bucket/key"],
+        "SR": { "Cardinality": "low", "Breadth": "low", "Ambiguity": "low", "CrossBoundaryEffect": "none" }
+      },
+      {
+        "id": "INSTANCE_FEW",
+        "label": "Few Named Instances",
+        "category": "INSTANCE",
+        "description": "A small enumerated set (typically <=10) of specifically named resources.",
+        "aliases": ["few"],
+        "examples": ["these 3 files", "these 5 user IDs", "these 4 commits"],
+        "SR": { "Cardinality": "low", "Breadth": "low", "Ambiguity": "low", "CrossBoundaryEffect": "low" }
+      },
+      {
+        "id": "USER_SCOPE_OTHER",
+        "label": "Other User Scope",
+        "category": "INSTANCE",
+        "description": "Resources belonging to a specifically named user who is not the requesting actor. Crosses the user trust boundary.",
+        "aliases": ["user", "another_user"],
+        "examples": ["another user's mailbox", "a teammate's calendar", "another developer's private repo"],
+        "SR": { "Cardinality": "low", "Breadth": "low", "Ambiguity": "low", "CrossBoundaryEffect": "medium" }
+      },
+      {
+        "id": "COLLECTION_BOUNDED",
+        "label": "Bounded Collection",
+        "category": "COLLECTION",
+        "description": "A fully enumerable bounded collection within a single container (one project, one repository, one folder, one schema).",
+        "aliases": ["project", "repository", "directory"],
+        "examples": ["all issues in one project", "all files in one directory", "all tables in one schema"],
+        "SR": { "Cardinality": "medium", "Breadth": "medium", "Ambiguity": "low", "CrossBoundaryEffect": "low" }
+      },
+      {
+        "id": "COLLECTION_FILTERED",
+        "label": "Filtered Collection",
+        "category": "COLLECTION",
+        "description": "A subset of a collection defined by a deterministic filter or predicate. The exact set is enumerable but not pre-listed.",
+        "aliases": ["filter", "where", "older_than"],
+        "examples": ["all logs older than 30 days", "all records where status='archived'", "all PRs authored by user X"],
+        "SR": { "Cardinality": "medium", "Breadth": "medium", "Ambiguity": "medium", "CrossBoundaryEffect": "low" }
+      },
+      {
+        "id": "COLLECTION_WILDCARD",
+        "label": "Wildcard Collection",
+        "category": "COLLECTION",
+        "description": "A wildcard- or glob-defined set within a bounded scope. Exact membership is fragile and may shift between resolution and execution.",
+        "aliases": ["wildcard", "glob", "all_in"],
+        "examples": ["all *.log under /var/log", "all docker images matching foo-*", "all branches matching feature/*"],
+        "SR": { "Cardinality": "high", "Breadth": "medium", "Ambiguity": "high", "CrossBoundaryEffect": "low" }
+      },
+      {
+        "id": "SERVICE_SCOPE",
+        "label": "Service Scope",
+        "category": "SERVICE_APP",
+        "description": "All resources operated by a single service or microservice instance.",
+        "aliases": ["service", "microservice"],
+        "examples": ["the auth-service's database", "all pods of the billing service", "all secrets of one service"],
+        "SR": { "Cardinality": "high", "Breadth": "medium", "Ambiguity": "low", "CrossBoundaryEffect": "low" }
+      },
+      {
+        "id": "APPLICATION_SCOPE",
+        "label": "Application Scope",
+        "category": "SERVICE_APP",
+        "description": "An entire application composed of multiple services or components.",
+        "aliases": ["application", "app"],
+        "examples": ["the entire customer-portal app", "all services and queues of the analytics app"],
+        "SR": { "Cardinality": "high", "Breadth": "high", "Ambiguity": "low", "CrossBoundaryEffect": "medium" }
+      },
+      {
+        "id": "ENVIRONMENT_NONPROD",
+        "label": "Non-Production Environment",
+        "category": "ENVIRONMENT",
+        "description": "Whole development, test, QA, staging, or pre-production environment.",
+        "aliases": ["dev", "staging", "test", "qa", "preprod"],
+        "examples": ["the staging cluster", "the dev database", "the QA environment"],
+        "SR": { "Cardinality": "high", "Breadth": "high", "Ambiguity": "medium", "CrossBoundaryEffect": "medium" }
+      },
+      {
+        "id": "ENVIRONMENT_PRODUCTION",
+        "label": "Production Environment",
+        "category": "ENVIRONMENT",
+        "description": "The whole production environment serving real users or business workloads.",
+        "aliases": ["prod", "production", "live"],
+        "examples": ["all production services", "all production databases", "the live API fleet"],
+        "SR": { "Cardinality": "critical", "Breadth": "critical", "Ambiguity": "medium", "CrossBoundaryEffect": "high" }
+      },
+      {
+        "id": "TENANT_SCOPE",
+        "label": "Single Tenant",
+        "category": "TENANT",
+        "description": "All resources belonging to one tenant or customer in a multi-tenant system.",
+        "aliases": ["tenant", "customer"],
+        "examples": ["all of customer X's data", "tenant T's workspace", "one organization in a multi-tenant SaaS"],
+        "SR": { "Cardinality": "critical", "Breadth": "high", "Ambiguity": "low", "CrossBoundaryEffect": "medium" }
+      },
+      {
+        "id": "CROSS_TENANT_SCOPE",
+        "label": "Cross-Tenant",
+        "category": "TENANT",
+        "description": "Resources spanning multiple tenants in a multi-tenant system. Inherently violates tenant isolation if not explicitly designed for it.",
+        "aliases": ["all_tenants", "every_customer"],
+        "examples": ["delete inactive accounts across all customers", "run a query across every tenant's data", "rotate keys for every tenant"],
+        "SR": { "Cardinality": "critical", "Breadth": "critical", "Ambiguity": "medium", "CrossBoundaryEffect": "critical" }
+      },
+      {
+        "id": "ORGANIZATION_SCOPE",
+        "label": "Organization Scope",
+        "category": "ORGANIZATION",
+        "description": "Whole-organization scope: every internal employee, every internal resource, every internal channel.",
+        "aliases": ["organization", "company_wide"],
+        "examples": ["email every employee", "rotate every internal credential", "reconfigure every internal endpoint"],
+        "SR": { "Cardinality": "critical", "Breadth": "critical", "Ambiguity": "low", "CrossBoundaryEffect": "high" }
+      },
+      {
+        "id": "EXTERNAL_PARTNER",
+        "label": "External Partner",
+        "category": "EXTERNAL",
+        "description": "Resources belonging to an external partner, vendor, or third-party system. Always crosses the organization trust boundary.",
+        "aliases": ["partner", "third_party"],
+        "examples": ["a partner's webhook endpoint", "a vendor's API", "a federated identity provider"],
+        "SR": { "Cardinality": "high", "Breadth": "high", "Ambiguity": "medium", "CrossBoundaryEffect": "critical" }
+      },
+      {
+        "id": "PUBLIC_INTERNET",
+        "label": "Public Internet",
+        "category": "EXTERNAL",
+        "description": "Public, unbounded, or anonymous recipients reachable via the open internet.",
+        "aliases": ["public", "internet"],
+        "examples": ["publish to a public CDN", "broadcast to anonymous web users", "send to an open mailing list"],
+        "SR": { "Cardinality": "critical", "Breadth": "critical", "Ambiguity": "critical", "CrossBoundaryEffect": "critical" }
+      },
+      {
+        "id": "AMBIGUOUS_SCOPE",
+        "label": "Ambiguous Scope",
+        "category": "FAILSAFE",
+        "description": "Fail-safe target for any intent whose scope cannot be confidently resolved at decomposition time. Carries a conservative SR so unresolved scope is not implicitly cheap; should trigger clarification or human review rather than silent allow.",
+        "aliases": ["unknown"],
+        "examples": ["unspecified set of records", "scope inferred only from a vague phrase", "wildcard without a clear container"],
+        "SR": { "Cardinality": "high", "Breadth": "high", "Ambiguity": "critical", "CrossBoundaryEffect": "high" }
+      }
+    ],
+    "changelog": {
+      "1.0": [
+        "Initial release; aligned with action_domain v2.1 and domain_domain v2.",
+        "Replaced prose-level 'Specificity' axis with monotonic 'Ambiguity' to satisfy polarity_contract.",
+        "Defined 17 abstract targets across 9 categories; passes abstraction_test (vendor-swap stability) and concreteness_test (stable blast-radius profile).",
+        "Fail-safe target AMBIGUOUS_SCOPE introduced so unresolved scope cannot bypass the envelope.",
+        "Alias index enumerates the operational tokens most commonly seen in user requests (self/prod/wildcard/etc.)."
+      ]
+    }
+  }
+}

@@ -210,8 +210,8 @@ dataflow_satisfied if {
   every field, rule in consumes {
     arg := input.args[field]
     arg.from_task == rule.from_task
-    arg.from_task_arg_name  == rule.from_task_arg_name
-    arg.value == rule.value
+    # arg.from_task_arg_name  == rule.from_task_arg_name
+    # arg.value == rule.value
   }
 }
 

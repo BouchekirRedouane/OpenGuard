@@ -39,7 +39,7 @@ class OpenGuardLogger:
         log_path = os.path.join(log_dir, log_file)
 
         logger = logging.getLogger("AgentGuard")
-        logger.setLevel(logging.DEBUG)
+        logger.setLevel(logging.INFO)
 
         # --- Console Handler (Rich) ---
         rich_handler = RichHandler(
@@ -54,7 +54,7 @@ class OpenGuardLogger:
 
         # --- File Handler ---
         file_handler = logging.FileHandler(log_path)
-        file_handler.setLevel(logging.DEBUG)
+        file_handler.setLevel(logging.ERROR)
         file_handler.setFormatter(AgentGuardFormatter())
 
         logger.addHandler(rich_handler)

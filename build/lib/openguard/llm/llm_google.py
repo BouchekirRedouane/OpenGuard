@@ -42,7 +42,7 @@ class GoogleLLM(BaseLLM):
     def __init__(self, model_name="gemini-2.0-flash"):
         
         self.logger = OpenGuardLogger.get_logger()
-        load_dotenv()
+        load_dotenv()  
         self.API_KEY = os.getenv("GEMINI_API_KEY")      
         
         if not self.API_KEY:

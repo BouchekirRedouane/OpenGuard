@@ -2,7 +2,6 @@ import sys
 import time
 import threading
 from functools import wraps
-import logging
 #import demjson3
 from json_repair import repair_json
 import json

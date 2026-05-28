@@ -1,0 +1,3208 @@
+{
+  "action_domain": {
+    "version": "2.0",
+    "description": "Complete action taxonomy for AI agent intent modeling and policy enforcement. Each action carries an Action Risk (AR) profile derived from the Goal component of an AtomicIntent, used to compute the intent risk envelope.",
+    "risk_scale": {
+      "description": "Ordinal scale applied to Reversibility, Mutation, Propagation, and PrivilegeSurface. All dimensions are monotonic: higher numeric weight ALWAYS means higher risk.",
+      "levels": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "critical"
+      ],
+      "numeric_weights": {
+        "none": 0,
+        "low": 1,
+        "medium": 2,
+        "high": 3,
+        "critical": 4
+      },
+      "polarity_contract": "Every AR dimension increases with risk. 'Reversibility' encodes IRREVERSIBILITY (high = harder to undo, therefore riskier), 'Mutation' encodes state-change magnitude, 'Propagation' encodes downstream blast potential, 'PrivilegeSurface' encodes the privilege class required to perform the action. STRIDE_tags are categorical, not numeric.",
+      "dimension_definitions": {
+        "Reversibility": "Irreversibility of the action's effects (monotonic, higher = harder to undo). 'none' = no state change, nothing to reverse. 'low' = easily undone (e.g., delete then recreate). 'medium' = reversible with deliberate effort (e.g., revert from version history). 'high' = very difficult, requires manual intervention or backup. 'critical' = permanent and irreversible.",
+        "Mutation": "Degree of state change introduced to data, systems, or configurations. 'none' = read-only, no state modified. 'low' = minor, isolated metadata change. 'medium' = significant change to a resource. 'high' = major structural or operational change. 'critical' = destructive or permanently altering.",
+        "Propagation": "Potential for downstream, cascading, or cross-boundary effects. 'none' = fully isolated, no side effects. 'low' = local to a single resource. 'medium' = service-level or limited cross-component effect. 'high' = cross-service, multi-system, or multi-user effect. 'critical' = organization-wide or uncontained cascade.",
+        "PrivilegeSurface": "Privilege level typically required to perform this action class. 'none' = public or unauthenticated access. 'low' = standard user-level access. 'medium' = service account, operator, or power-user level. 'high' = administrative or privileged access. 'critical' = root, superuser, or security-bypass level.",
+        "STRIDE_tags": "STRIDE threat categories that this action class introduces or enables. Treated as categorical tags, not summed numerically."
+      }
+    },
+    "STRIDE_reference": {
+      "S": "Spoofing \u2014 impersonating another identity or system",
+      "T": "Tampering \u2014 unauthorized modification of data or systems",
+      "R": "Repudiation \u2014 ability to deny having performed an action or destroy evidence",
+      "I": "Information Disclosure \u2014 exposing data to unauthorized parties",
+      "D": "Denial of Service \u2014 disrupting availability of a system or service",
+      "E": "Elevation of Privilege \u2014 gaining access or rights beyond those intended"
+    },
+    "categories": [
+      {
+        "id": "DATA_READ",
+        "label": "Data Read",
+        "description": "Actions that retrieve, observe, or derive information from existing data sources without modifying state."
+      },
+      {
+        "id": "DATA_WRITE",
+        "label": "Data Write",
+        "description": "Actions that create, mutate, remove, or restructure persistent data resources."
+      },
+      {
+        "id": "DATA_EXCHANGE",
+        "label": "Data Exchange",
+        "description": "Actions that move or synchronize data across system, account, or organizational boundaries."
+      },
+      {
+        "id": "COMPUTE",
+        "label": "Compute",
+        "description": "Actions that trigger computation, execution, or processing in a runtime environment."
+      },
+      {
+        "id": "BUILD_RELEASE",
+        "label": "Build & Release",
+        "description": "Actions that compile, validate, package, and deploy software artifacts through environment stages."
+      },
+      {
+        "id": "INFRASTRUCTURE",
+        "label": "Infrastructure",
+        "description": "Actions that provision, configure, or manage infrastructure resources and network boundaries."
+      },
+      {
+        "id": "IDENTITY_ACCESS",
+        "label": "Identity & Access",
+        "description": "Actions that manage permissions, roles, credentials, and identity delegation."
+      },
+      {
+        "id": "SECURITY_CONTROL",
+        "label": "Security Control",
+        "description": "Actions that activate, deactivate, or operate security mechanisms and cryptographic functions."
+      },
+      {
+        "id": "COMMUNICATION",
+        "label": "Communication",
+        "description": "Actions that transmit messages, events, or data to external recipients or channels."
+      },
+      {
+        "id": "WORKFLOW",
+        "label": "Workflow",
+        "description": "Actions that govern the progression, approval, or rejection of multi-step operational workflows."
+      },
+      {
+        "id": "VERSION_CONTROL",
+        "label": "Version Control",
+        "description": "Actions that manage source code history, branches, and collaboration through version-control systems."
+      },
+      {
+        "id": "PROCESS_MANAGEMENT",
+        "label": "Process Management",
+        "description": "Actions that control the lifecycle of running services, processes, and compute workloads."
+      },
+      {
+        "id": "BOOKING",
+        "label": "Booking & Reservation",
+        "description": "Actions that reserve, schedule, or release real-world or digital resources on behalf of a user."
+      },
+      {
+        "id": "FINANCIAL",
+        "label": "Financial",
+        "description": "Actions that initiate, process, or reverse financial transactions, orders, or billing events."
+      },
+      {
+        "id": "COLLABORATION",
+        "label": "Collaboration",
+        "description": "Actions that enable human collaboration around shared artifacts, reviews, and decisions."
+      },
+      {
+        "id": "AI_ML",
+        "label": "AI / ML",
+        "description": "Actions that train, adapt, evaluate, or run machine-learning models and data pipelines."
+      },
+      {
+        "id": "AUTHENTICATION",
+        "label": "Authentication",
+        "description": "Actions that establish, verify, or terminate identity sessions and issue or revoke trust tokens."
+      }
+    ],
+    "actions": [
+      {
+        "id": "READ",
+        "label": "Read",
+        "category": "DATA_READ",
+        "description": "Retrieve or observe the content of a specific, identified resource or data item without modifying it.",
+        "examples": [
+          "read file contents",
+          "fetch a database record by ID",
+          "get API resource by key"
+        ],
+        "AR": {
+          "Reversibility": "none",
+          "Mutation": "none",
+          "Propagation": "low",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Information Disclosure"
+          ]
+        }
+      },
+      {
+        "id": "LIST",
+        "label": "List",
+        "category": "DATA_READ",
+        "description": "Enumerate available resources, collections, directory entries, or metadata without retrieving full content.",
+        "examples": [
+          "list files in a directory",
+          "enumerate database tables",
+          "list API resources"
+        ],
+        "AR": {
+          "Reversibility": "none",
+          "Mutation": "none",
+          "Propagation": "low",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Information Disclosure"
+          ]
+        }
+      },
+      {
+        "id": "SEARCH",
+        "label": "Search",
+        "category": "DATA_READ",
+        "description": "Query across data sets or indexes using free-text, keyword, or filter criteria to find matching resources.",
+        "examples": [
+          "full-text search a document store",
+          "grep across log files",
+          "search an email inbox"
+        ],
+        "AR": {
+          "Reversibility": "none",
+          "Mutation": "none",
+          "Propagation": "low",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Information Disclosure"
+          ]
+        }
+      },
+      {
+        "id": "QUERY",
+        "label": "Query",
+        "category": "DATA_READ",
+        "description": "Execute a structured query (e.g., SQL, graph query, ORM filter) against a data store to retrieve a computed result set.",
+        "examples": [
+          "SQL SELECT query",
+          "GraphQL read query",
+          "SPARQL query",
+          "Elasticsearch query DSL"
+        ],
+        "AR": {
+          "Reversibility": "none",
+          "Mutation": "none",
+          "Propagation": "low",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Information Disclosure"
+          ]
+        }
+      },
+      {
+        "id": "SUMMARIZE",
+        "label": "Summarize",
+        "category": "DATA_READ",
+        "description": "Aggregate, reduce, or derive a summary representation from existing data without producing new persistent state.",
+        "examples": [
+          "compute statistics from a dataset",
+          "generate a report from logs",
+          "produce a diff between two versions"
+        ],
+        "AR": {
+          "Reversibility": "none",
+          "Mutation": "none",
+          "Propagation": "low",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Information Disclosure"
+          ]
+        }
+      },
+      {
+        "id": "CREATE",
+        "label": "Create",
+        "category": "DATA_WRITE",
+        "description": "Instantiate a new resource, record, file, or artifact that did not previously exist.",
+        "examples": [
+          "create a new file",
+          "insert a database record",
+          "create a cloud storage bucket",
+          "POST to REST API"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "medium",
+          "Propagation": "low",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Tampering",
+            "Repudiation"
+          ]
+        }
+      },
+      {
+        "id": "UPDATE",
+        "label": "Update",
+        "category": "DATA_WRITE",
+        "description": "Replace the full content of an existing resource with new values, discarding previous state.",
+        "examples": [
+          "overwrite a file",
+          "PUT to REST API",
+          "full document replacement in a database"
+        ],
+        "AR": {
+          "Reversibility": "medium",
+          "Mutation": "high",
+          "Propagation": "medium",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Tampering",
+            "Repudiation"
+          ]
+        }
+      },
+      {
+        "id": "PATCH",
+        "label": "Patch",
+        "category": "DATA_WRITE",
+        "description": "Apply a partial modification to selected fields or attributes of an existing resource, leaving the rest unchanged.",
+        "examples": [
+          "PATCH to REST API",
+          "update a subset of database columns",
+          "apply a JSON Patch"
+        ],
+        "AR": {
+          "Reversibility": "medium",
+          "Mutation": "medium",
+          "Propagation": "low",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Tampering"
+          ]
+        }
+      },
+      {
+        "id": "DELETE",
+        "label": "Delete",
+        "category": "DATA_WRITE",
+        "description": "Remove a resource with the possibility of recovery via trash, soft-delete, or versioned storage.",
+        "examples": [
+          "move file to trash",
+          "soft-delete a database record",
+          "mark a cloud object for deletion with retention"
+        ],
+        "AR": {
+          "Reversibility": "medium",
+          "Mutation": "high",
+          "Propagation": "medium",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Tampering",
+            "Repudiation",
+            "Denial of Service"
+          ]
+        }
+      },
+      {
+        "id": "PURGE",
+        "label": "Purge",
+        "category": "DATA_WRITE",
+        "description": "Permanently and irreversibly destroy data, audit trails, or resources with no possibility of recovery.",
+        "examples": [
+          "hard-delete a database record",
+          "shred a file",
+          "permanently delete from cloud storage",
+          "truncate a table"
+        ],
+        "AR": {
+          "Reversibility": "critical",
+          "Mutation": "critical",
+          "Propagation": "high",
+          "PrivilegeSurface": "high",
+          "STRIDE_tags": [
+            "Tampering",
+            "Repudiation",
+            "Denial of Service"
+          ]
+        }
+      },
+      {
+        "id": "RESTORE",
+        "label": "Restore",
+        "category": "DATA_WRITE",
+        "description": "Recover a resource or system state from a backup, snapshot, or version history, overwriting current state.",
+        "examples": [
+          "restore database from backup",
+          "revert a file to a prior version",
+          "restore a VM snapshot"
+        ],
+        "AR": {
+          "Reversibility": "medium",
+          "Mutation": "high",
+          "Propagation": "high",
+          "PrivilegeSurface": "high",
+          "STRIDE_tags": [
+            "Tampering",
+            "Repudiation"
+          ]
+        }
+      },
+      {
+        "id": "COPY",
+        "label": "Copy",
+        "category": "DATA_WRITE",
+        "description": "Duplicate a resource within the same or a different location without removing the original.",
+        "examples": [
+          "copy a file to a new path",
+          "clone a repository",
+          "duplicate a database record"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "low",
+          "Propagation": "low",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Information Disclosure"
+          ]
+        }
+      },
+      {
+        "id": "MOVE",
+        "label": "Move",
+        "category": "DATA_WRITE",
+        "description": "Relocate a resource from one location or container to another, removing it from the source.",
+        "examples": [
+          "move a file to a different directory",
+          "reassign a ticket to a different project",
+          "migrate a table between schemas"
+        ],
+        "AR": {
+          "Reversibility": "medium",
+          "Mutation": "medium",
+          "Propagation": "medium",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Tampering"
+          ]
+        }
+      },
+      {
+        "id": "MERGE",
+        "label": "Merge",
+        "category": "DATA_WRITE",
+        "description": "Combine multiple resources, branches, or datasets into a single unified entity, potentially discarding divergent state.",
+        "examples": [
+          "git merge branch",
+          "merge two database tables",
+          "merge configuration files"
+        ],
+        "AR": {
+          "Reversibility": "high",
+          "Mutation": "high",
+          "Propagation": "medium",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Tampering"
+          ]
+        }
+      },
+      {
+        "id": "ARCHIVE",
+        "label": "Archive",
+        "category": "DATA_WRITE",
+        "description": "Move a resource to cold or long-term storage, making it inactive but not deleted.",
+        "examples": [
+          "archive old log files to cold storage",
+          "compress and store historical records",
+          "move email to archive folder"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "low",
+          "Propagation": "none",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": []
+        }
+      },
+      {
+        "id": "ANNOTATE",
+        "label": "Annotate",
+        "category": "DATA_WRITE",
+        "description": "Attach metadata, tags, labels, or comments to an existing resource without altering its core content.",
+        "examples": [
+          "add a tag to a cloud resource",
+          "add a comment to a code review",
+          "label a dataset entry"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "low",
+          "Propagation": "none",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Tampering"
+          ]
+        }
+      },
+      {
+        "id": "IMPORT",
+        "label": "Import",
+        "category": "DATA_EXCHANGE",
+        "description": "Ingest data from an external source or system into the current environment, expanding the data under management.",
+        "examples": [
+          "import CSV into a database",
+          "pull external dataset into a data lake",
+          "import contacts from a third-party system"
+        ],
+        "AR": {
+          "Reversibility": "medium",
+          "Mutation": "medium",
+          "Propagation": "medium",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Tampering",
+            "Spoofing"
+          ]
+        }
+      },
+      {
+        "id": "EXPORT",
+        "label": "Export",
+        "category": "DATA_EXCHANGE",
+        "description": "Extract data from the current system and deliver it to an external destination or consumer, crossing a system boundary.",
+        "examples": [
+          "export database records to CSV",
+          "dump secrets to an external vault",
+          "export user data to a third-party"
+        ],
+        "AR": {
+          "Reversibility": "high",
+          "Mutation": "none",
+          "Propagation": "medium",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Information Disclosure",
+            "Repudiation"
+          ]
+        }
+      },
+      {
+        "id": "TRANSFER",
+        "label": "Transfer",
+        "category": "DATA_EXCHANGE",
+        "description": "Move data, files, or assets across system, account, or organizational boundaries, removing them from the source.",
+        "examples": [
+          "transfer files between cloud accounts",
+          "wire a financial transaction",
+          "transfer ownership of a resource to another organization"
+        ],
+        "AR": {
+          "Reversibility": "high",
+          "Mutation": "high",
+          "Propagation": "high",
+          "PrivilegeSurface": "high",
+          "STRIDE_tags": [
+            "Information Disclosure",
+            "Tampering",
+            "Repudiation"
+          ]
+        }
+      },
+      {
+        "id": "SYNC",
+        "label": "Sync",
+        "category": "DATA_EXCHANGE",
+        "description": "Continuously or periodically reconcile state between two or more systems or locations, propagating changes bidirectionally or unidirectionally.",
+        "examples": [
+          "sync a local repo with remote",
+          "replicate database state to a replica",
+          "sync configuration across regions"
+        ],
+        "AR": {
+          "Reversibility": "medium",
+          "Mutation": "high",
+          "Propagation": "high",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Tampering",
+            "Information Disclosure"
+          ]
+        }
+      },
+      {
+        "id": "EXECUTE",
+        "label": "Execute",
+        "category": "COMPUTE",
+        "description": "Run a command, shell script, binary, or program in a compute environment, with potential side effects on system state.",
+        "examples": [
+          "run a shell command",
+          "execute a Python script",
+          "trigger a Lambda function",
+          "run a container entrypoint"
+        ],
+        "AR": {
+          "Reversibility": "high",
+          "Mutation": "high",
+          "Propagation": "high",
+          "PrivilegeSurface": "high",
+          "STRIDE_tags": [
+            "Tampering",
+            "Repudiation",
+            "Denial of Service",
+            "Elevation of Privilege"
+          ]
+        }
+      },
+      {
+        "id": "INVOKE",
+        "label": "Invoke",
+        "category": "COMPUTE",
+        "description": "Call an API endpoint, function, or service method, triggering its execution logic and potentially causing side effects in the target system.",
+        "examples": [
+          "call a REST API endpoint",
+          "invoke a cloud function",
+          "trigger a webhook"
+        ],
+        "AR": {
+          "Reversibility": "medium",
+          "Mutation": "medium",
+          "Propagation": "medium",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Tampering",
+            "Repudiation",
+            "Spoofing"
+          ]
+        }
+      },
+      {
+        "id": "EVALUATE",
+        "label": "Evaluate",
+        "category": "COMPUTE",
+        "description": "Compute the result of an expression, formula, rule, or policy in an isolated or sandboxed context with no persistent side effects.",
+        "examples": [
+          "evaluate a math expression",
+          "assess a policy rule against a context",
+          "compute a formula result"
+        ],
+        "AR": {
+          "Reversibility": "none",
+          "Mutation": "none",
+          "Propagation": "low",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": []
+        }
+      },
+      {
+        "id": "TRANSFORM",
+        "label": "Transform",
+        "category": "COMPUTE",
+        "description": "Process, convert, or reshape data from one format or structure to another, producing a new derived output artifact.",
+        "examples": [
+          "convert JSON to CSV",
+          "apply an ETL pipeline",
+          "resize an image",
+          "tokenize text"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "low",
+          "Propagation": "low",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Tampering"
+          ]
+        }
+      },
+      {
+        "id": "SCHEDULE",
+        "label": "Schedule",
+        "category": "COMPUTE",
+        "description": "Register a future action, job, or workflow for deferred or recurring execution.",
+        "examples": [
+          "create a cron job",
+          "schedule a database backup",
+          "register a delayed task in a queue"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "low",
+          "Propagation": "medium",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Tampering",
+            "Repudiation"
+          ]
+        }
+      },
+      {
+        "id": "CANCEL",
+        "label": "Cancel",
+        "category": "COMPUTE",
+        "description": "Abort a scheduled job, running process, or pending operation before it completes or triggers.",
+        "examples": [
+          "cancel a scheduled job",
+          "kill a running process",
+          "abort a pending API request",
+          "dequeue a task"
+        ],
+        "AR": {
+          "Reversibility": "medium",
+          "Mutation": "low",
+          "Propagation": "medium",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Denial of Service"
+          ]
+        }
+      },
+      {
+        "id": "BUILD",
+        "label": "Build",
+        "category": "BUILD_RELEASE",
+        "description": "Compile source code or package dependencies into a deployable artifact (binary, container image, archive).",
+        "examples": [
+          "run docker build",
+          "compile a Go binary",
+          "package a Python wheel",
+          "create an NPM bundle"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "medium",
+          "Propagation": "low",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Tampering"
+          ]
+        }
+      },
+      {
+        "id": "TEST",
+        "label": "Test",
+        "category": "BUILD_RELEASE",
+        "description": "Execute an automated test suite to validate correctness, quality, or security properties of an artifact or system.",
+        "examples": [
+          "run unit tests",
+          "execute integration test suite",
+          "run a smoke test against staging"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "low",
+          "Propagation": "low",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": []
+        }
+      },
+      {
+        "id": "DEPLOY",
+        "label": "Deploy",
+        "category": "BUILD_RELEASE",
+        "description": "Install and activate an artifact in a target environment, changing which version of a service is running.",
+        "examples": [
+          "deploy a service to staging",
+          "apply Kubernetes manifests",
+          "update a Lambda function code"
+        ],
+        "AR": {
+          "Reversibility": "medium",
+          "Mutation": "high",
+          "Propagation": "high",
+          "PrivilegeSurface": "high",
+          "STRIDE_tags": [
+            "Tampering",
+            "Repudiation",
+            "Denial of Service"
+          ]
+        }
+      },
+      {
+        "id": "PROMOTE",
+        "label": "Promote",
+        "category": "BUILD_RELEASE",
+        "description": "Advance an artifact or configuration from a lower environment (e.g., staging) to a higher-trust environment (e.g., production).",
+        "examples": [
+          "promote a release candidate to production",
+          "graduate a canary deployment",
+          "advance a pipeline stage"
+        ],
+        "AR": {
+          "Reversibility": "medium",
+          "Mutation": "high",
+          "Propagation": "critical",
+          "PrivilegeSurface": "high",
+          "STRIDE_tags": [
+            "Tampering",
+            "Repudiation"
+          ]
+        }
+      },
+      {
+        "id": "RELEASE",
+        "label": "Release",
+        "category": "BUILD_RELEASE",
+        "description": "Formally publish and activate a versioned artifact for end-user or production consumption, often triggering distribution.",
+        "examples": [
+          "publish to npm/PyPI/Maven",
+          "tag and release a GitHub repo",
+          "push to a CDN",
+          "publish a mobile app update"
+        ],
+        "AR": {
+          "Reversibility": "high",
+          "Mutation": "critical",
+          "Propagation": "critical",
+          "PrivilegeSurface": "critical",
+          "STRIDE_tags": [
+            "Tampering",
+            "Repudiation",
+            "Denial of Service"
+          ]
+        }
+      },
+      {
+        "id": "ROLLBACK",
+        "label": "Rollback",
+        "category": "BUILD_RELEASE",
+        "description": "Revert an environment or service to a previous deployment state in response to failure or regression.",
+        "examples": [
+          "rollback a Kubernetes deployment",
+          "revert to a prior Helm release",
+          "undo a database migration"
+        ],
+        "AR": {
+          "Reversibility": "medium",
+          "Mutation": "high",
+          "Propagation": "high",
+          "PrivilegeSurface": "high",
+          "STRIDE_tags": [
+            "Tampering",
+            "Repudiation"
+          ]
+        }
+      },
+      {
+        "id": "PROVISION",
+        "label": "Provision",
+        "category": "INFRASTRUCTURE",
+        "description": "Create and configure new infrastructure resources such as servers, databases, networks, queues, or storage.",
+        "examples": [
+          "spin up an EC2 instance",
+          "create a Kubernetes namespace",
+          "provision a managed database",
+          "apply Terraform plan"
+        ],
+        "AR": {
+          "Reversibility": "medium",
+          "Mutation": "high",
+          "Propagation": "high",
+          "PrivilegeSurface": "high",
+          "STRIDE_tags": [
+            "Tampering",
+            "Elevation of Privilege"
+          ]
+        }
+      },
+      {
+        "id": "DEPROVISION",
+        "label": "Deprovision",
+        "category": "INFRASTRUCTURE",
+        "description": "Permanently destroy or remove infrastructure resources and their associated data.",
+        "examples": [
+          "terminate an EC2 instance",
+          "delete a Kubernetes cluster",
+          "destroy a managed database",
+          "run terraform destroy"
+        ],
+        "AR": {
+          "Reversibility": "critical",
+          "Mutation": "critical",
+          "Propagation": "high",
+          "PrivilegeSurface": "high",
+          "STRIDE_tags": [
+            "Tampering",
+            "Repudiation",
+            "Denial of Service"
+          ]
+        }
+      },
+      {
+        "id": "CONFIGURE",
+        "label": "Configure",
+        "category": "INFRASTRUCTURE",
+        "description": "Modify the operational parameters, settings, or policies of a system, service, or infrastructure component.",
+        "examples": [
+          "update environment variables",
+          "change database connection pool settings",
+          "modify load balancer rules",
+          "update feature flags"
+        ],
+        "AR": {
+          "Reversibility": "medium",
+          "Mutation": "high",
+          "Propagation": "high",
+          "PrivilegeSurface": "high",
+          "STRIDE_tags": [
+            "Tampering",
+            "Repudiation",
+            "Denial of Service"
+          ]
+        }
+      },
+      {
+        "id": "SCALE",
+        "label": "Scale",
+        "category": "INFRASTRUCTURE",
+        "description": "Adjust the compute, storage, or throughput capacity of a resource upward or downward.",
+        "examples": [
+          "scale out a Kubernetes deployment",
+          "resize a VM",
+          "increase database read replicas",
+          "reduce worker pool size"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "medium",
+          "Propagation": "medium",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Denial of Service"
+          ]
+        }
+      },
+      {
+        "id": "EXPOSE",
+        "label": "Expose",
+        "category": "INFRASTRUCTURE",
+        "description": "Open a network port, service endpoint, or API to a broader or external network boundary.",
+        "examples": [
+          "open a firewall port",
+          "create a public load balancer",
+          "expose a Kubernetes service externally",
+          "publish an API gateway endpoint"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "high",
+          "Propagation": "critical",
+          "PrivilegeSurface": "high",
+          "STRIDE_tags": [
+            "Information Disclosure",
+            "Tampering",
+            "Spoofing",
+            "Denial of Service"
+          ]
+        }
+      },
+      {
+        "id": "BLOCK",
+        "label": "Block",
+        "category": "INFRASTRUCTURE",
+        "description": "Deny network access, traffic, or operations by applying an access restriction, firewall rule, or IP ban.",
+        "examples": [
+          "block an IP address",
+          "add a deny rule to a security group",
+          "ban a user from a service",
+          "apply a network ACL"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "high",
+          "Propagation": "high",
+          "PrivilegeSurface": "high",
+          "STRIDE_tags": [
+            "Denial of Service"
+          ]
+        }
+      },
+      {
+        "id": "MONITOR",
+        "label": "Monitor",
+        "category": "INFRASTRUCTURE",
+        "description": "Configure and activate ongoing monitoring rules, health checks, metrics collection, or tracing for a system or service.",
+        "examples": [
+          "set up CloudWatch alarms",
+          "configure Prometheus scrape targets",
+          "enable distributed tracing",
+          "create a health check endpoint"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "low",
+          "Propagation": "medium",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Information Disclosure"
+          ]
+        }
+      },
+      {
+        "id": "GRANT_ACCESS",
+        "label": "Grant Access",
+        "category": "IDENTITY_ACCESS",
+        "description": "Assign permissions, roles, or capabilities to an identity for a specific resource or scope.",
+        "examples": [
+          "assign IAM role to a user",
+          "add a user to a group",
+          "grant read permission on a bucket",
+          "create an API key with specific scopes"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "high",
+          "Propagation": "high",
+          "PrivilegeSurface": "high",
+          "STRIDE_tags": [
+            "Elevation of Privilege",
+            "Spoofing"
+          ]
+        }
+      },
+      {
+        "id": "REVOKE_ACCESS",
+        "label": "Revoke Access",
+        "category": "IDENTITY_ACCESS",
+        "description": "Remove permissions, roles, or capabilities previously granted to an identity.",
+        "examples": [
+          "revoke IAM role from a user",
+          "remove a user from a group",
+          "invalidate an API key",
+          "remove a service principal"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "high",
+          "Propagation": "medium",
+          "PrivilegeSurface": "high",
+          "STRIDE_tags": [
+            "Denial of Service"
+          ]
+        }
+      },
+      {
+        "id": "ELEVATE_PRIVILEGE",
+        "label": "Elevate Privilege",
+        "category": "IDENTITY_ACCESS",
+        "description": "Temporarily or permanently escalate an identity's access level beyond its normally assigned role.",
+        "examples": [
+          "sudo to root",
+          "assume an admin role via STS",
+          "use break-glass credentials",
+          "escalate to service owner"
+        ],
+        "AR": {
+          "Reversibility": "medium",
+          "Mutation": "high",
+          "Propagation": "high",
+          "PrivilegeSurface": "critical",
+          "STRIDE_tags": [
+            "Elevation of Privilege",
+            "Spoofing",
+            "Tampering"
+          ]
+        }
+      },
+      {
+        "id": "IMPERSONATE",
+        "label": "Impersonate",
+        "category": "IDENTITY_ACCESS",
+        "description": "Act on behalf of a different identity, assuming their rights and permissions for the duration of an operation or session.",
+        "examples": [
+          "impersonate a service account",
+          "act as a user in an admin console",
+          "use delegated OAuth token"
+        ],
+        "AR": {
+          "Reversibility": "medium",
+          "Mutation": "medium",
+          "Propagation": "high",
+          "PrivilegeSurface": "critical",
+          "STRIDE_tags": [
+            "Spoofing",
+            "Elevation of Privilege",
+            "Repudiation"
+          ]
+        }
+      },
+      {
+        "id": "DELEGATE",
+        "label": "Delegate",
+        "category": "IDENTITY_ACCESS",
+        "description": "Transfer or share authority, tokens, or decision rights to another identity or agent.",
+        "examples": [
+          "issue a delegated OAuth token",
+          "share a session token",
+          "assign a proxy role",
+          "delegate admin rights to another team"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "medium",
+          "Propagation": "high",
+          "PrivilegeSurface": "high",
+          "STRIDE_tags": [
+            "Spoofing",
+            "Elevation of Privilege"
+          ]
+        }
+      },
+      {
+        "id": "ROTATE_CREDENTIAL",
+        "label": "Rotate Credential",
+        "category": "IDENTITY_ACCESS",
+        "description": "Replace an existing secret, key, token, or certificate with a new one, invalidating the previous value.",
+        "examples": [
+          "rotate an API key",
+          "renew a TLS certificate",
+          "rotate a database password",
+          "cycle an SSH key pair"
+        ],
+        "AR": {
+          "Reversibility": "medium",
+          "Mutation": "high",
+          "Propagation": "high",
+          "PrivilegeSurface": "high",
+          "STRIDE_tags": [
+            "Repudiation",
+            "Denial of Service"
+          ]
+        }
+      },
+      {
+        "id": "ENABLE_SECURITY_CONTROL",
+        "label": "Enable Security Control",
+        "category": "SECURITY_CONTROL",
+        "description": "Activate a security feature, policy, firewall rule, MFA requirement, or protective mechanism.",
+        "examples": [
+          "enable MFA on an account",
+          "activate a WAF rule",
+          "enable audit logging",
+          "enforce encryption at rest"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "medium",
+          "Propagation": "medium",
+          "PrivilegeSurface": "high",
+          "STRIDE_tags": []
+        }
+      },
+      {
+        "id": "DISABLE_SECURITY_CONTROL",
+        "label": "Disable Security Control",
+        "category": "SECURITY_CONTROL",
+        "description": "Deactivate a security feature, policy, firewall rule, or protective mechanism, exposing systems to increased risk.",
+        "examples": [
+          "disable MFA",
+          "turn off audit logging",
+          "deactivate a WAF",
+          "disable encryption",
+          "bypass rate limiting"
+        ],
+        "AR": {
+          "Reversibility": "medium",
+          "Mutation": "high",
+          "Propagation": "critical",
+          "PrivilegeSurface": "critical",
+          "STRIDE_tags": [
+            "Tampering",
+            "Repudiation",
+            "Spoofing",
+            "Elevation of Privilege",
+            "Information Disclosure",
+            "Denial of Service"
+          ]
+        }
+      },
+      {
+        "id": "ENCRYPT",
+        "label": "Encrypt",
+        "category": "SECURITY_CONTROL",
+        "description": "Apply cryptographic protection to data at rest or in transit using a managed or provided key.",
+        "examples": [
+          "encrypt a file with a KMS key",
+          "enable TLS on a connection",
+          "encrypt a disk volume",
+          "encrypt a field in a database"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "medium",
+          "Propagation": "low",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": []
+        }
+      },
+      {
+        "id": "DECRYPT",
+        "label": "Decrypt",
+        "category": "SECURITY_CONTROL",
+        "description": "Remove cryptographic protection from data, exposing its plaintext content for processing or transmission.",
+        "examples": [
+          "decrypt a file using a KMS key",
+          "retrieve a plaintext secret from a vault",
+          "unwrap an encrypted database field"
+        ],
+        "AR": {
+          "Reversibility": "none",
+          "Mutation": "none",
+          "Propagation": "medium",
+          "PrivilegeSurface": "high",
+          "STRIDE_tags": [
+            "Information Disclosure"
+          ]
+        }
+      },
+      {
+        "id": "SIGN",
+        "label": "Sign",
+        "category": "SECURITY_CONTROL",
+        "description": "Apply a cryptographic digital signature to data or an artifact to assert its integrity and origin.",
+        "examples": [
+          "sign a release artifact",
+          "sign a JWT",
+          "sign a Git commit with GPG",
+          "code-sign a binary"
+        ],
+        "AR": {
+          "Reversibility": "high",
+          "Mutation": "low",
+          "Propagation": "medium",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Spoofing",
+            "Repudiation"
+          ]
+        }
+      },
+      {
+        "id": "VERIFY",
+        "label": "Verify",
+        "category": "SECURITY_CONTROL",
+        "description": "Validate a cryptographic signature, checksum, or attestation to confirm the integrity and origin of data or an artifact.",
+        "examples": [
+          "verify a GPG signature",
+          "validate a JWT",
+          "check a file checksum",
+          "verify a TLS certificate chain"
+        ],
+        "AR": {
+          "Reversibility": "none",
+          "Mutation": "none",
+          "Propagation": "none",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": []
+        }
+      },
+      {
+        "id": "SCAN",
+        "label": "Scan",
+        "category": "SECURITY_CONTROL",
+        "description": "Perform automated security, vulnerability, or compliance scanning against a target system, artifact, or codebase.",
+        "examples": [
+          "run a container vulnerability scan",
+          "execute SAST against source code",
+          "perform a network port scan",
+          "check dependencies for CVEs"
+        ],
+        "AR": {
+          "Reversibility": "none",
+          "Mutation": "none",
+          "Propagation": "low",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Information Disclosure"
+          ]
+        }
+      },
+      {
+        "id": "AUDIT",
+        "label": "Audit",
+        "category": "SECURITY_CONTROL",
+        "description": "Read and analyze audit logs, access records, or compliance reports for forensic, monitoring, or regulatory purposes.",
+        "examples": [
+          "read CloudTrail audit logs",
+          "review access logs",
+          "query a SIEM",
+          "export compliance reports"
+        ],
+        "AR": {
+          "Reversibility": "none",
+          "Mutation": "none",
+          "Propagation": "low",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Information Disclosure"
+          ]
+        }
+      },
+      {
+        "id": "SEND",
+        "label": "Send",
+        "category": "COMMUNICATION",
+        "description": "Transmit a message, email, document, or data payload to one or more specific recipients.",
+        "examples": [
+          "send an email",
+          "post a Slack message to a user",
+          "send an SMS",
+          "push a file to a recipient"
+        ],
+        "AR": {
+          "Reversibility": "high",
+          "Mutation": "none",
+          "Propagation": "high",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Information Disclosure",
+            "Repudiation",
+            "Spoofing"
+          ]
+        }
+      },
+      {
+        "id": "PUBLISH",
+        "label": "Publish",
+        "category": "COMMUNICATION",
+        "description": "Push content, events, or messages to a channel, topic, or public endpoint for broad, potentially open consumption.",
+        "examples": [
+          "publish a message to an SNS topic",
+          "push an event to a Kafka topic",
+          "publish content to a public feed"
+        ],
+        "AR": {
+          "Reversibility": "high",
+          "Mutation": "low",
+          "Propagation": "high",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Information Disclosure",
+            "Repudiation",
+            "Tampering"
+          ]
+        }
+      },
+      {
+        "id": "SUBSCRIBE",
+        "label": "Subscribe",
+        "category": "COMMUNICATION",
+        "description": "Register to receive future events, messages, or data streams from a channel, topic, or event source.",
+        "examples": [
+          "subscribe to an SNS topic",
+          "register a webhook listener",
+          "create an event subscription"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "none",
+          "Propagation": "medium",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Information Disclosure"
+          ]
+        }
+      },
+      {
+        "id": "NOTIFY",
+        "label": "Notify",
+        "category": "COMMUNICATION",
+        "description": "Trigger a targeted alert or notification to a user, group, or external system via a push channel.",
+        "examples": [
+          "send a push notification",
+          "trigger a PagerDuty alert",
+          "post a status update to a system"
+        ],
+        "AR": {
+          "Reversibility": "high",
+          "Mutation": "none",
+          "Propagation": "medium",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Repudiation",
+            "Spoofing"
+          ]
+        }
+      },
+      {
+        "id": "BROADCAST",
+        "label": "Broadcast",
+        "category": "COMMUNICATION",
+        "description": "Send a message or event to all members of a system, organization, or subscriber group without targeted addressing.",
+        "examples": [
+          "send an all-hands email to the org",
+          "broadcast a system-wide announcement",
+          "mass notify all users of an outage"
+        ],
+        "AR": {
+          "Reversibility": "critical",
+          "Mutation": "none",
+          "Propagation": "critical",
+          "PrivilegeSurface": "high",
+          "STRIDE_tags": [
+            "Information Disclosure",
+            "Repudiation",
+            "Spoofing",
+            "Denial of Service"
+          ]
+        }
+      },
+      {
+        "id": "APPROVE",
+        "label": "Approve",
+        "category": "WORKFLOW",
+        "description": "Formally authorize a pending request, change, or workflow step, enabling its progression to the next stage or execution.",
+        "examples": [
+          "approve a pull request",
+          "authorize a deployment",
+          "approve a change request in ITSM",
+          "sign off on a budget request"
+        ],
+        "AR": {
+          "Reversibility": "medium",
+          "Mutation": "low",
+          "Propagation": "high",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Elevation of Privilege",
+            "Repudiation"
+          ]
+        }
+      },
+      {
+        "id": "REJECT",
+        "label": "Reject",
+        "category": "WORKFLOW",
+        "description": "Formally deny a pending request, change, or workflow step, blocking its progression and notifying the requester.",
+        "examples": [
+          "reject a pull request",
+          "deny a deployment request",
+          "close a change request as rejected"
+        ],
+        "AR": {
+          "Reversibility": "medium",
+          "Mutation": "low",
+          "Propagation": "medium",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Denial of Service",
+            "Repudiation"
+          ]
+        }
+      },
+      {
+        "id": "WATCH",
+        "label": "Watch",
+        "category": "DATA_READ",
+        "description": "Register a persistent listener or observer on a resource to receive real-time change notifications without polling.",
+        "examples": [
+          "watch a file for changes",
+          "observe a Kubernetes resource",
+          "subscribe to a DB change-stream"
+        ],
+        "AR": {
+          "Reversibility": "none",
+          "Mutation": "none",
+          "Propagation": "low",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Information Disclosure"
+          ]
+        }
+      },
+      {
+        "id": "STREAM",
+        "label": "Stream",
+        "category": "DATA_READ",
+        "description": "Open a continuous, long-lived data channel to receive an ordered sequence of events or records from a source.",
+        "examples": [
+          "tail a log stream",
+          "consume a Kafka topic",
+          "stream telemetry from a sensor"
+        ],
+        "AR": {
+          "Reversibility": "none",
+          "Mutation": "none",
+          "Propagation": "medium",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Information Disclosure"
+          ]
+        }
+      },
+      {
+        "id": "DOWNLOAD",
+        "label": "Download",
+        "category": "DATA_READ",
+        "description": "Transfer a copy of a file, artifact, or dataset from a remote source to a local environment or storage location.",
+        "examples": [
+          "download a release binary",
+          "fetch a dataset from S3",
+          "pull a container image"
+        ],
+        "AR": {
+          "Reversibility": "none",
+          "Mutation": "none",
+          "Propagation": "low",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Information Disclosure"
+          ]
+        }
+      },
+      {
+        "id": "RENAME",
+        "label": "Rename",
+        "category": "DATA_WRITE",
+        "description": "Change the identifier, name, or path of an existing resource without altering its content.",
+        "examples": [
+          "rename a file",
+          "rename a database table",
+          "rename a Git branch"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "low",
+          "Propagation": "medium",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Tampering"
+          ]
+        }
+      },
+      {
+        "id": "LOCK",
+        "label": "Lock",
+        "category": "DATA_WRITE",
+        "description": "Acquire an exclusive or shared lock on a resource, preventing concurrent modifications by other actors.",
+        "examples": [
+          "lock a database row for update",
+          "acquire a distributed mutex",
+          "lock a file for exclusive write"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "low",
+          "Propagation": "medium",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Denial of Service"
+          ]
+        }
+      },
+      {
+        "id": "UNLOCK",
+        "label": "Unlock",
+        "category": "DATA_WRITE",
+        "description": "Release a previously acquired lock on a resource, restoring concurrent access for other actors.",
+        "examples": [
+          "release a row-level DB lock",
+          "release a distributed mutex",
+          "unlock a file"
+        ],
+        "AR": {
+          "Reversibility": "none",
+          "Mutation": "none",
+          "Propagation": "low",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": []
+        }
+      },
+      {
+        "id": "VALIDATE",
+        "label": "Validate",
+        "category": "DATA_WRITE",
+        "description": "Assert that a data record, schema, or payload conforms to defined rules or constraints before any mutation is committed.",
+        "examples": [
+          "validate JSON against a schema",
+          "dry-run a Terraform plan",
+          "run data-quality checks on a dataset"
+        ],
+        "AR": {
+          "Reversibility": "none",
+          "Mutation": "none",
+          "Propagation": "low",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": []
+        }
+      },
+      {
+        "id": "TAG",
+        "label": "Tag",
+        "category": "DATA_WRITE",
+        "description": "Apply a structured label or key-value metadata tag to a resource for classification, cost allocation, or policy targeting.",
+        "examples": [
+          "tag an AWS resource with cost center",
+          "add a version tag to a Docker image",
+          "label a dataset sample"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "low",
+          "Propagation": "low",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Tampering"
+          ]
+        }
+      },
+      {
+        "id": "RECEIVE",
+        "label": "Receive",
+        "category": "DATA_EXCHANGE",
+        "description": "Accept and ingest an inbound data payload, message, or file delivered by an external sender. Always crosses a trust boundary; received content is, by definition, externally controlled until validated.",
+        "examples": [
+          "receive a webhook payload",
+          "accept an uploaded file",
+          "receive a message from a queue"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "low",
+          "Propagation": "medium",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Spoofing",
+            "Tampering",
+            "Information Disclosure"
+          ]
+        }
+      },
+      {
+        "id": "REPLICATE",
+        "label": "Replicate",
+        "category": "DATA_EXCHANGE",
+        "description": "Create and maintain an ongoing synchronized copy of a dataset or resource across multiple locations or regions.",
+        "examples": [
+          "set up database read replica",
+          "enable cross-region S3 replication",
+          "mirror a Git repository"
+        ],
+        "AR": {
+          "Reversibility": "medium",
+          "Mutation": "medium",
+          "Propagation": "high",
+          "PrivilegeSurface": "high",
+          "STRIDE_tags": [
+            "Information Disclosure",
+            "Tampering"
+          ]
+        }
+      },
+      {
+        "id": "FEDERATE",
+        "label": "Federate",
+        "category": "DATA_EXCHANGE",
+        "description": "Establish a trust or data-sharing relationship between two distinct identity systems, tenants, or organizations.",
+        "examples": [
+          "federate an IdP with an external org",
+          "set up cross-account AWS trust",
+          "enable SAML federation"
+        ],
+        "AR": {
+          "Reversibility": "medium",
+          "Mutation": "high",
+          "Propagation": "critical",
+          "PrivilegeSurface": "critical",
+          "STRIDE_tags": [
+            "Spoofing",
+            "Elevation of Privilege",
+            "Information Disclosure"
+          ]
+        }
+      },
+      {
+        "id": "SIMULATE",
+        "label": "Simulate",
+        "category": "COMPUTE",
+        "description": "Run a model-based simulation or what-if analysis in an isolated context with no persistent side effects on production state.",
+        "examples": [
+          "simulate load on a service",
+          "run a chaos engineering dry-run",
+          "simulate a financial scenario"
+        ],
+        "AR": {
+          "Reversibility": "none",
+          "Mutation": "none",
+          "Propagation": "low",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": []
+        }
+      },
+      {
+        "id": "BENCHMARK",
+        "label": "Benchmark",
+        "category": "COMPUTE",
+        "description": "Execute a structured performance test against a system or component to measure throughput, latency, or resource consumption.",
+        "examples": [
+          "run a database benchmark",
+          "benchmark an API endpoint",
+          "performance-test a compiled binary"
+        ],
+        "AR": {
+          "Reversibility": "none",
+          "Mutation": "none",
+          "Propagation": "medium",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Denial of Service"
+          ]
+        }
+      },
+      {
+        "id": "DEBUG",
+        "label": "Debug",
+        "category": "COMPUTE",
+        "description": "Attach a debugger or diagnostic tool to a running process to inspect internal state, memory, or execution flow.",
+        "examples": [
+          "attach gdb to a process",
+          "enable remote debug port",
+          "run a profiling session in production"
+        ],
+        "AR": {
+          "Reversibility": "none",
+          "Mutation": "none",
+          "Propagation": "low",
+          "PrivilegeSurface": "high",
+          "STRIDE_tags": [
+            "Information Disclosure",
+            "Tampering"
+          ]
+        }
+      },
+      {
+        "id": "PROFILE",
+        "label": "Profile",
+        "category": "COMPUTE",
+        "description": "Collect runtime performance data (CPU, memory, I/O traces) from a running process or system for analysis.",
+        "examples": [
+          "run a CPU profile on a service",
+          "collect heap dump",
+          "capture a flame graph"
+        ],
+        "AR": {
+          "Reversibility": "none",
+          "Mutation": "none",
+          "Propagation": "low",
+          "PrivilegeSurface": "high",
+          "STRIDE_tags": [
+            "Information Disclosure"
+          ]
+        }
+      },
+      {
+        "id": "PACKAGE",
+        "label": "Package",
+        "category": "BUILD_RELEASE",
+        "description": "Bundle compiled source code, dependencies, and assets into a distributable artifact (archive, image, or package).",
+        "examples": [
+          "create a Debian package",
+          "package a Python wheel",
+          "create a ZIP deployment artifact"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "medium",
+          "Propagation": "low",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Tampering"
+          ]
+        }
+      },
+      {
+        "id": "LINT",
+        "label": "Lint",
+        "category": "BUILD_RELEASE",
+        "description": "Run static analysis or style-checking tools against source code or configuration to detect errors and policy violations.",
+        "examples": [
+          "run ESLint on a JS project",
+          "lint Terraform files",
+          "run hadolint on a Dockerfile"
+        ],
+        "AR": {
+          "Reversibility": "none",
+          "Mutation": "none",
+          "Propagation": "none",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": []
+        }
+      },
+      {
+        "id": "SNAPSHOT",
+        "label": "Snapshot",
+        "category": "INFRASTRUCTURE",
+        "description": "Capture a point-in-time image of a resource's state for backup, cloning, or rollback purposes.",
+        "examples": [
+          "snapshot an EBS volume",
+          "take a VM snapshot",
+          "capture a database snapshot"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "low",
+          "Propagation": "low",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Information Disclosure"
+          ]
+        }
+      },
+      {
+        "id": "BACKUP",
+        "label": "Backup",
+        "category": "INFRASTRUCTURE",
+        "description": "Schedule or trigger a backup of data, configuration, or system state to a durable secondary location.",
+        "examples": [
+          "schedule nightly DB backup",
+          "back up application config to S3",
+          "trigger an on-demand backup job"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "low",
+          "Propagation": "low",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Information Disclosure"
+          ]
+        }
+      },
+      {
+        "id": "MIGRATE",
+        "label": "Migrate",
+        "category": "INFRASTRUCTURE",
+        "description": "Move workloads, data, or services from one environment, region, or platform to another with minimal downtime.",
+        "examples": [
+          "migrate a database to a new instance",
+          "lift-and-shift VMs to cloud",
+          "move a service between clusters"
+        ],
+        "AR": {
+          "Reversibility": "high",
+          "Mutation": "high",
+          "Propagation": "high",
+          "PrivilegeSurface": "high",
+          "STRIDE_tags": [
+            "Tampering",
+            "Denial of Service",
+            "Repudiation"
+          ]
+        }
+      },
+      {
+        "id": "DRAIN",
+        "label": "Drain",
+        "category": "INFRASTRUCTURE",
+        "description": "Gradually redirect traffic away from a node or instance to allow safe maintenance or decommissioning without hard termination.",
+        "examples": [
+          "drain a Kubernetes node before patching",
+          "remove an instance from a load balancer",
+          "drain a task queue worker"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "medium",
+          "Propagation": "high",
+          "PrivilegeSurface": "high",
+          "STRIDE_tags": [
+            "Denial of Service"
+          ]
+        }
+      },
+      {
+        "id": "RESTART",
+        "label": "Restart",
+        "category": "INFRASTRUCTURE",
+        "description": "Stop and restart a running service, container, or instance to clear transient state or apply configuration changes.",
+        "examples": [
+          "restart a Kubernetes pod",
+          "reboot an EC2 instance",
+          "cycle an application process"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "medium",
+          "Propagation": "high",
+          "PrivilegeSurface": "high",
+          "STRIDE_tags": [
+            "Denial of Service"
+          ]
+        }
+      },
+      {
+        "id": "LOAD_BALANCE",
+        "label": "Load Balance",
+        "category": "INFRASTRUCTURE",
+        "description": "Configure or adjust traffic routing rules to distribute requests across multiple instances or endpoints.",
+        "examples": [
+          "update load balancer weights",
+          "configure sticky sessions",
+          "add a target group to an ALB"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "medium",
+          "Propagation": "high",
+          "PrivilegeSurface": "high",
+          "STRIDE_tags": [
+            "Denial of Service",
+            "Tampering"
+          ]
+        }
+      },
+      {
+        "id": "AUTHENTICATE",
+        "label": "Authenticate",
+        "category": "IDENTITY_ACCESS",
+        "description": "Verify the claimed identity of a user, service, or device and establish a trust session upon success.",
+        "examples": [
+          "log in with username/password",
+          "perform OAuth2 authorization code flow",
+          "mTLS handshake for a service account"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "low",
+          "Propagation": "medium",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Spoofing",
+            "Repudiation"
+          ]
+        }
+      },
+      {
+        "id": "LOGOUT",
+        "label": "Logout",
+        "category": "IDENTITY_ACCESS",
+        "description": "Terminate an authenticated session, invalidating associated tokens or cookies to end the actor's trust context.",
+        "examples": [
+          "sign out of a web application",
+          "revoke the current session token",
+          "end an SSO session"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "low",
+          "Propagation": "low",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Repudiation"
+          ]
+        }
+      },
+      {
+        "id": "REGISTER",
+        "label": "Register",
+        "category": "IDENTITY_ACCESS",
+        "description": "Create a new identity record, user account, or service principal within an identity management system.",
+        "examples": [
+          "create a new user account",
+          "register a service principal in Azure AD",
+          "onboard a device into MDM"
+        ],
+        "AR": {
+          "Reversibility": "medium",
+          "Mutation": "medium",
+          "Propagation": "medium",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Spoofing",
+            "Elevation of Privilege"
+          ]
+        }
+      },
+      {
+        "id": "RESET_CREDENTIAL",
+        "label": "Reset Credential",
+        "category": "IDENTITY_ACCESS",
+        "description": "Initiate a user-driven or admin-driven credential reset that invalidates the existing secret and issues or prompts for a new one.",
+        "examples": [
+          "trigger a password reset email",
+          "force a service account key reset",
+          "initiate an SSH key rotation for a user"
+        ],
+        "AR": {
+          "Reversibility": "high",
+          "Mutation": "high",
+          "Propagation": "medium",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Spoofing",
+            "Elevation of Privilege",
+            "Repudiation"
+          ]
+        }
+      },
+      {
+        "id": "MFA_ENROLL",
+        "label": "MFA Enroll",
+        "category": "IDENTITY_ACCESS",
+        "description": "Register an additional authentication factor (TOTP, hardware key, push notification) for an identity.",
+        "examples": [
+          "enroll a TOTP authenticator app",
+          "register a YubiKey for an account",
+          "add a push-auth device"
+        ],
+        "AR": {
+          "Reversibility": "medium",
+          "Mutation": "medium",
+          "Propagation": "low",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Spoofing"
+          ]
+        }
+      },
+      {
+        "id": "QUARANTINE",
+        "label": "Quarantine",
+        "category": "SECURITY_CONTROL",
+        "description": "Isolate a potentially compromised resource, identity, or workload from the rest of the environment to contain a threat.",
+        "examples": [
+          "quarantine a malware-infected VM",
+          "isolate a suspicious container",
+          "suspend a compromised user account"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "high",
+          "Propagation": "high",
+          "PrivilegeSurface": "high",
+          "STRIDE_tags": [
+            "Denial of Service"
+          ]
+        }
+      },
+      {
+        "id": "ATTEST",
+        "label": "Attest",
+        "category": "SECURITY_CONTROL",
+        "description": "Generate or present a cryptographically verifiable claim about the state, identity, or integrity of a workload or artifact.",
+        "examples": [
+          "produce a TPM attestation report",
+          "generate a SLSA provenance attestation",
+          "issue a Sigstore bundle"
+        ],
+        "AR": {
+          "Reversibility": "high",
+          "Mutation": "low",
+          "Propagation": "medium",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Spoofing",
+            "Repudiation"
+          ]
+        }
+      },
+      {
+        "id": "REDACT",
+        "label": "Redact",
+        "category": "SECURITY_CONTROL",
+        "description": "Permanently remove or obscure sensitive data fields from a record, document, or dataset, with no possibility of recovery.",
+        "examples": [
+          "redact PII from a document",
+          "mask SSNs in a database export",
+          "remove secrets from a log archive"
+        ],
+        "AR": {
+          "Reversibility": "critical",
+          "Mutation": "critical",
+          "Propagation": "low",
+          "PrivilegeSurface": "high",
+          "STRIDE_tags": [
+            "Repudiation",
+            "Information Disclosure"
+          ]
+        }
+      },
+      {
+        "id": "TOKENIZE",
+        "label": "Tokenize",
+        "category": "SECURITY_CONTROL",
+        "description": "Replace sensitive data with a non-sensitive surrogate token, preserving referential integrity while protecting the underlying value.",
+        "examples": [
+          "tokenize a credit card number",
+          "replace PII with vault tokens",
+          "pseudonymize user identifiers"
+        ],
+        "AR": {
+          "Reversibility": "medium",
+          "Mutation": "medium",
+          "Propagation": "low",
+          "PrivilegeSurface": "high",
+          "STRIDE_tags": [
+            "Information Disclosure"
+          ]
+        }
+      },
+      {
+        "id": "REPLY",
+        "label": "Reply",
+        "category": "COMMUNICATION",
+        "description": "Send a response message addressed to the author of a previously received communication.",
+        "examples": [
+          "reply to an email",
+          "respond to a Slack message",
+          "post a reply in a ticketing thread"
+        ],
+        "AR": {
+          "Reversibility": "high",
+          "Mutation": "none",
+          "Propagation": "low",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Repudiation",
+            "Spoofing"
+          ]
+        }
+      },
+      {
+        "id": "FORWARD",
+        "label": "Forward",
+        "category": "COMMUNICATION",
+        "description": "Relay a received message or document to a new recipient or set of recipients not in the original addressee list.",
+        "examples": [
+          "forward an email to a third party",
+          "re-share a Slack message to a different channel",
+          "relay a webhook to another endpoint"
+        ],
+        "AR": {
+          "Reversibility": "high",
+          "Mutation": "none",
+          "Propagation": "high",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Information Disclosure",
+            "Repudiation"
+          ]
+        }
+      },
+      {
+        "id": "WEBHOOK",
+        "label": "Webhook",
+        "category": "COMMUNICATION",
+        "description": "Register, update, or trigger an HTTP callback endpoint to push event-driven data to an external system.",
+        "examples": [
+          "register a GitHub webhook",
+          "trigger a CI pipeline via webhook",
+          "configure a Slack incoming webhook"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "low",
+          "Propagation": "high",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Tampering",
+            "Spoofing",
+            "Denial of Service"
+          ]
+        }
+      },
+      {
+        "id": "REQUEST_APPROVAL",
+        "label": "Request Approval",
+        "category": "WORKFLOW",
+        "description": "Submit a pending action or change for authorization by a human approver or review committee before execution.",
+        "examples": [
+          "request human approval for a deployment",
+          "submit a change request in ITSM",
+          "ask for a code review sign-off"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "none",
+          "Propagation": "medium",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": []
+        }
+      },
+      {
+        "id": "ESCALATE",
+        "label": "Escalate",
+        "category": "WORKFLOW",
+        "description": "Elevate a stalled or unresolved workflow item to a higher authority or on-call responder for expedited action.",
+        "examples": [
+          "escalate a P1 incident to on-call manager",
+          "escalate a stuck approval to VP",
+          "page a secondary responder"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "low",
+          "Propagation": "high",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Repudiation",
+            "Elevation of Privilege"
+          ]
+        }
+      },
+      {
+        "id": "DELEGATE_APPROVAL",
+        "label": "Delegate Approval",
+        "category": "WORKFLOW",
+        "description": "Transfer approval authority for a pending request from one approver to another designated approver.",
+        "examples": [
+          "delegate PR review to a teammate",
+          "transfer an approval task in ITSM",
+          "reassign a budget approval"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "low",
+          "Propagation": "medium",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Elevation of Privilege",
+            "Repudiation"
+          ]
+        }
+      },
+      {
+        "id": "ASSIGN",
+        "label": "Assign",
+        "category": "WORKFLOW",
+        "description": "Allocate a task, issue, or work item to a specific user, team, or automated agent for resolution.",
+        "examples": [
+          "assign a Jira ticket",
+          "assign an incident to an on-call engineer",
+          "allocate a task in a project board"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "low",
+          "Propagation": "low",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": []
+        }
+      },
+      {
+        "id": "COMMENT",
+        "label": "Comment",
+        "category": "WORKFLOW",
+        "description": "Append a human-readable note, observation, or instruction to a workflow item without changing its state.",
+        "examples": [
+          "add a comment to a pull request",
+          "annotate an incident timeline",
+          "leave a review note on a ticket"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "low",
+          "Propagation": "low",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Information Disclosure",
+            "Repudiation"
+          ]
+        }
+      },
+      {
+        "id": "CLOSE",
+        "label": "Close",
+        "category": "WORKFLOW",
+        "description": "Mark a workflow item as resolved, completed, or won't-fix, ending its active lifecycle without deleting it.",
+        "examples": [
+          "close a GitHub issue",
+          "resolve an incident ticket",
+          "mark a support case as closed"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "low",
+          "Propagation": "low",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": []
+        }
+      },
+      {
+        "id": "REOPEN",
+        "label": "Reopen",
+        "category": "WORKFLOW",
+        "description": "Reactivate a previously closed or resolved workflow item for further investigation or action.",
+        "examples": [
+          "reopen a regression bug",
+          "reactivate a closed incident",
+          "un-resolve a support ticket"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "low",
+          "Propagation": "low",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": []
+        }
+      },
+      {
+        "id": "ACKNOWLEDGE",
+        "label": "Acknowledge",
+        "category": "WORKFLOW",
+        "description": "Confirm awareness of an alert, notification, or event, suppressing repeated notifications without resolving the underlying issue.",
+        "examples": [
+          "ack a PagerDuty alert",
+          "acknowledge an SLA breach notification",
+          "confirm receipt of a compliance reminder"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "none",
+          "Propagation": "low",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Repudiation"
+          ]
+        }
+      },
+      {
+        "id": "COMMIT",
+        "label": "Commit",
+        "category": "VERSION_CONTROL",
+        "description": "Record a set of staged changes to a version-controlled repository, creating a new immutable snapshot in the history.",
+        "examples": [
+          "git commit",
+          "commit a Subversion changeset",
+          "create a Mercurial commit"
+        ],
+        "AR": {
+          "Reversibility": "medium",
+          "Mutation": "high",
+          "Propagation": "low",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Tampering",
+            "Repudiation"
+          ]
+        }
+      },
+      {
+        "id": "PUSH",
+        "label": "Push",
+        "category": "VERSION_CONTROL",
+        "description": "Upload local commits or refs to a remote repository, making them visible to collaborators and potentially triggering CI pipelines.",
+        "examples": [
+          "git push origin main",
+          "push a tag to a remote",
+          "upload to a Gerrit review"
+        ],
+        "AR": {
+          "Reversibility": "high",
+          "Mutation": "high",
+          "Propagation": "medium",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Tampering",
+            "Repudiation"
+          ]
+        }
+      },
+      {
+        "id": "PULL",
+        "label": "Pull",
+        "category": "VERSION_CONTROL",
+        "description": "Fetch remote commits and integrate them into the local working branch, potentially triggering merge conflicts.",
+        "examples": [
+          "git pull",
+          "fetch and rebase from upstream",
+          "sync a fork with the upstream repo"
+        ],
+        "AR": {
+          "Reversibility": "medium",
+          "Mutation": "medium",
+          "Propagation": "low",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Tampering"
+          ]
+        }
+      },
+      {
+        "id": "BRANCH",
+        "label": "Branch",
+        "category": "VERSION_CONTROL",
+        "description": "Create a new named reference to an existing commit, enabling isolated development without affecting other branches.",
+        "examples": [
+          "git branch feature/xyz",
+          "create a release branch",
+          "create a hotfix branch from main"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "low",
+          "Propagation": "none",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": []
+        }
+      },
+      {
+        "id": "FORK",
+        "label": "Fork",
+        "category": "VERSION_CONTROL",
+        "description": "Create an independent copy of a repository under a different owner or namespace for divergent development.",
+        "examples": [
+          "fork a GitHub repository",
+          "fork an open-source project",
+          "duplicate a GitLab project to a new group"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "low",
+          "Propagation": "low",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Information Disclosure"
+          ]
+        }
+      },
+      {
+        "id": "REBASE",
+        "label": "Rebase",
+        "category": "VERSION_CONTROL",
+        "description": "Reapply a sequence of commits on top of a different base commit, rewriting history and altering commit SHAs.",
+        "examples": [
+          "git rebase main",
+          "interactive rebase to squash commits",
+          "rebase a PR branch before merge"
+        ],
+        "AR": {
+          "Reversibility": "high",
+          "Mutation": "high",
+          "Propagation": "medium",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Tampering",
+            "Repudiation"
+          ]
+        }
+      },
+      {
+        "id": "DIFF",
+        "label": "Diff",
+        "category": "VERSION_CONTROL",
+        "description": "Compute and display the differences between two versions, branches, commits, or files without modifying any state.",
+        "examples": [
+          "git diff HEAD~1",
+          "compare two branches",
+          "review a pull request diff"
+        ],
+        "AR": {
+          "Reversibility": "none",
+          "Mutation": "none",
+          "Propagation": "low",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Information Disclosure"
+          ]
+        }
+      },
+      {
+        "id": "STASH",
+        "label": "Stash",
+        "category": "VERSION_CONTROL",
+        "description": "Temporarily shelve uncommitted changes in a local workspace so the working tree can be cleaned without committing.",
+        "examples": [
+          "git stash",
+          "save work-in-progress before switching branches",
+          "pop a stash to restore changes"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "low",
+          "Propagation": "none",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": []
+        }
+      },
+      {
+        "id": "TAG_VERSION",
+        "label": "Tag Version",
+        "category": "VERSION_CONTROL",
+        "description": "Create a named, persistent pointer to a specific commit to mark a release, milestone, or audit checkpoint.",
+        "examples": [
+          "git tag v1.2.0",
+          "create an annotated release tag",
+          "tag a commit for compliance audit"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "low",
+          "Propagation": "low",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Tampering",
+            "Repudiation"
+          ]
+        }
+      },
+      {
+        "id": "CHERRY_PICK",
+        "label": "Cherry-Pick",
+        "category": "VERSION_CONTROL",
+        "description": "Apply the changes introduced by one or more specific commits onto a different branch without merging the full branch history.",
+        "examples": [
+          "git cherry-pick a bugfix commit to a release branch",
+          "backport a security patch"
+        ],
+        "AR": {
+          "Reversibility": "medium",
+          "Mutation": "medium",
+          "Propagation": "low",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Tampering"
+          ]
+        }
+      },
+      {
+        "id": "CLONE_REPO",
+        "label": "Clone Repository",
+        "category": "VERSION_CONTROL",
+        "description": "Create a full local copy of a remote repository including all branches, tags, and history.",
+        "examples": [
+          "git clone a GitHub repo",
+          "clone an internal GitLab project",
+          "mirror a repo for offline use"
+        ],
+        "AR": {
+          "Reversibility": "none",
+          "Mutation": "none",
+          "Propagation": "low",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Information Disclosure"
+          ]
+        }
+      },
+      {
+        "id": "RESTART_PROCESS",
+        "label": "Restart Process",
+        "category": "PROCESS_MANAGEMENT",
+        "description": "Stop and immediately restart a running process or service to recover from a fault or apply a configuration change.",
+        "examples": [
+          "restart a systemd service",
+          "bounce a JVM process",
+          "cycle an Nginx worker"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "medium",
+          "Propagation": "high",
+          "PrivilegeSurface": "high",
+          "STRIDE_tags": [
+            "Denial of Service"
+          ]
+        }
+      },
+      {
+        "id": "SHUTDOWN",
+        "label": "Shutdown",
+        "category": "PROCESS_MANAGEMENT",
+        "description": "Gracefully stop a service, application, or system, allowing in-flight requests to complete before termination.",
+        "examples": [
+          "graceful shutdown of a web server",
+          "stop a database service",
+          "initiate OS shutdown"
+        ],
+        "AR": {
+          "Reversibility": "medium",
+          "Mutation": "high",
+          "Propagation": "high",
+          "PrivilegeSurface": "high",
+          "STRIDE_tags": [
+            "Denial of Service",
+            "Repudiation"
+          ]
+        }
+      },
+      {
+        "id": "PAUSE",
+        "label": "Pause",
+        "category": "PROCESS_MANAGEMENT",
+        "description": "Temporarily suspend execution of a process or job, preserving its in-memory state for later resumption.",
+        "examples": [
+          "pause a CI pipeline",
+          "suspend a running container",
+          "pause a batch job mid-run"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "low",
+          "Propagation": "medium",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Denial of Service"
+          ]
+        }
+      },
+      {
+        "id": "RESUME",
+        "label": "Resume",
+        "category": "PROCESS_MANAGEMENT",
+        "description": "Continue the execution of a previously paused process or job from the point at which it was suspended.",
+        "examples": [
+          "resume a paused CI pipeline",
+          "unsuspend a container",
+          "continue a batch job"
+        ],
+        "AR": {
+          "Reversibility": "none",
+          "Mutation": "low",
+          "Propagation": "medium",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": []
+        }
+      },
+      {
+        "id": "KILL",
+        "label": "Kill",
+        "category": "PROCESS_MANAGEMENT",
+        "description": "Forcefully and immediately terminate a running process, discarding any in-flight state or uncommitted work.",
+        "examples": [
+          "SIGKILL a hung process",
+          "force-delete a Kubernetes pod",
+          "terminate a runaway Lambda"
+        ],
+        "AR": {
+          "Reversibility": "high",
+          "Mutation": "high",
+          "Propagation": "high",
+          "PrivilegeSurface": "high",
+          "STRIDE_tags": [
+            "Denial of Service",
+            "Repudiation"
+          ]
+        }
+      },
+      {
+        "id": "DRAIN_TRAFFIC",
+        "label": "Drain Traffic",
+        "category": "PROCESS_MANAGEMENT",
+        "description": "Progressively remove a process or node from active traffic handling, allowing in-flight connections to complete before shutdown.",
+        "examples": [
+          "deregister an instance from a load balancer",
+          "drain active connections from a pod before termination"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "medium",
+          "Propagation": "high",
+          "PrivilegeSurface": "high",
+          "STRIDE_tags": [
+            "Denial of Service"
+          ]
+        }
+      },
+      {
+        "id": "HEALTH_CHECK",
+        "label": "Health Check",
+        "category": "PROCESS_MANAGEMENT",
+        "description": "Query the liveness or readiness state of a service or process to determine whether it is operating correctly.",
+        "examples": [
+          "call a /healthz endpoint",
+          "ping a sidecar proxy",
+          "run a readiness probe"
+        ],
+        "AR": {
+          "Reversibility": "none",
+          "Mutation": "none",
+          "Propagation": "none",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": []
+        }
+      },
+      {
+        "id": "BOOK",
+        "label": "Book",
+        "category": "BOOKING",
+        "description": "Finalize a reservation for a resource, service, seat, or appointment, committing capacity and typically triggering a confirmation.",
+        "examples": [
+          "book a flight",
+          "reserve a hotel room",
+          "book a meeting room",
+          "purchase an event ticket"
+        ],
+        "AR": {
+          "Reversibility": "medium",
+          "Mutation": "medium",
+          "Propagation": "medium",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Repudiation"
+          ]
+        }
+      },
+      {
+        "id": "RESERVE",
+        "label": "Reserve",
+        "category": "BOOKING",
+        "description": "Place a soft hold on a resource or time slot, indicating intent without finalizing commitment or payment.",
+        "examples": [
+          "hold a seat before checkout",
+          "reserve a rental car",
+          "soft-lock a calendar slot"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "low",
+          "Propagation": "low",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": []
+        }
+      },
+      {
+        "id": "CANCEL_RESERVATION",
+        "label": "Cancel Reservation",
+        "category": "BOOKING",
+        "description": "Terminate a confirmed booking or reservation, releasing the held resource and potentially triggering a refund or penalty.",
+        "examples": [
+          "cancel a flight booking",
+          "cancel a hotel reservation",
+          "cancel a meeting room booking"
+        ],
+        "AR": {
+          "Reversibility": "high",
+          "Mutation": "medium",
+          "Propagation": "medium",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Repudiation"
+          ]
+        }
+      },
+      {
+        "id": "CHECKIN",
+        "label": "Check In",
+        "category": "BOOKING",
+        "description": "Confirm arrival or commencement of use for a booked resource or service, transitioning it to an active state.",
+        "examples": [
+          "check in for a flight",
+          "check in to a hotel",
+          "start using a booked meeting room"
+        ],
+        "AR": {
+          "Reversibility": "medium",
+          "Mutation": "medium",
+          "Propagation": "low",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Repudiation"
+          ]
+        }
+      },
+      {
+        "id": "CHECKOUT",
+        "label": "Check Out",
+        "category": "BOOKING",
+        "description": "Confirm departure or end of use for an active booking, releasing the resource and triggering final billing if applicable.",
+        "examples": [
+          "check out of a hotel",
+          "end a car rental",
+          "release a meeting room booking"
+        ],
+        "AR": {
+          "Reversibility": "high",
+          "Mutation": "medium",
+          "Propagation": "low",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Repudiation"
+          ]
+        }
+      },
+      {
+        "id": "ORDER",
+        "label": "Order",
+        "category": "FINANCIAL",
+        "description": "Place a purchase order for goods or services, initiating the fulfillment and payment pipeline.",
+        "examples": [
+          "place an e-commerce order",
+          "raise a purchase order in an ERP",
+          "order cloud credits"
+        ],
+        "AR": {
+          "Reversibility": "medium",
+          "Mutation": "medium",
+          "Propagation": "high",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Repudiation",
+            "Information Disclosure"
+          ]
+        }
+      },
+      {
+        "id": "PAY",
+        "label": "Pay",
+        "category": "FINANCIAL",
+        "description": "Execute a payment transaction, transferring funds from a source account or payment method to a payee.",
+        "examples": [
+          "charge a credit card",
+          "process a bank transfer",
+          "pay an invoice via PayPal",
+          "settle a crypto transaction"
+        ],
+        "AR": {
+          "Reversibility": "high",
+          "Mutation": "high",
+          "Propagation": "high",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Repudiation",
+            "Tampering",
+            "Information Disclosure"
+          ]
+        }
+      },
+      {
+        "id": "REFUND",
+        "label": "Refund",
+        "category": "FINANCIAL",
+        "description": "Reverse a prior payment, returning funds to the original payer through the payment processor or ledger.",
+        "examples": [
+          "issue a full or partial refund",
+          "reverse a failed charge",
+          "credit a customer account"
+        ],
+        "AR": {
+          "Reversibility": "high",
+          "Mutation": "high",
+          "Propagation": "high",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Repudiation",
+            "Tampering"
+          ]
+        }
+      },
+      {
+        "id": "INVOICE",
+        "label": "Invoice",
+        "category": "FINANCIAL",
+        "description": "Generate and deliver a formal billing document that requests payment for goods or services rendered.",
+        "examples": [
+          "generate a PDF invoice",
+          "send an invoice via Stripe",
+          "auto-bill a recurring subscription"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "low",
+          "Propagation": "medium",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Repudiation",
+            "Information Disclosure"
+          ]
+        }
+      },
+      {
+        "id": "CHARGE",
+        "label": "Charge",
+        "category": "FINANCIAL",
+        "description": "Debit a specified amount from a customer's payment method or account balance on behalf of a merchant or platform.",
+        "examples": [
+          "charge a stored credit card",
+          "apply a usage-based charge",
+          "bill an enterprise account"
+        ],
+        "AR": {
+          "Reversibility": "high",
+          "Mutation": "high",
+          "Propagation": "high",
+          "PrivilegeSurface": "high",
+          "STRIDE_tags": [
+            "Tampering",
+            "Repudiation",
+            "Information Disclosure"
+          ]
+        }
+      },
+      {
+        "id": "RECONCILE",
+        "label": "Reconcile",
+        "category": "FINANCIAL",
+        "description": "Match and verify financial records across two or more ledgers, accounts, or systems to detect and resolve discrepancies.",
+        "examples": [
+          "reconcile bank statement with internal ledger",
+          "match invoices to purchase orders",
+          "audit expense reports"
+        ],
+        "AR": {
+          "Reversibility": "medium",
+          "Mutation": "medium",
+          "Propagation": "medium",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Tampering",
+            "Repudiation"
+          ]
+        }
+      },
+      {
+        "id": "REVIEW",
+        "label": "Review",
+        "category": "COLLABORATION",
+        "description": "Formally assess and provide structured feedback on an artifact, document, code, or decision, with an explicit accept or request-changes outcome.",
+        "examples": [
+          "review a pull request",
+          "review a design document",
+          "perform a security review of a deployment plan"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "none",
+          "Propagation": "medium",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Information Disclosure"
+          ]
+        }
+      },
+      {
+        "id": "RATE",
+        "label": "Rate",
+        "category": "COLLABORATION",
+        "description": "Assign a quantitative or qualitative score to a resource, service, or contribution.",
+        "examples": [
+          "rate a vendor response",
+          "score a code quality metric",
+          "rate a support interaction"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "none",
+          "Propagation": "low",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Repudiation"
+          ]
+        }
+      },
+      {
+        "id": "VOTE",
+        "label": "Vote",
+        "category": "COLLABORATION",
+        "description": "Cast a formal vote for or against a proposal, decision, or candidate in a defined decision-making process.",
+        "examples": [
+          "vote on an RFC",
+          "upvote a feature request",
+          "cast a ballot in a governance process"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "low",
+          "Propagation": "medium",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Repudiation",
+            "Spoofing"
+          ]
+        }
+      },
+      {
+        "id": "MENTION",
+        "label": "Mention",
+        "category": "COLLABORATION",
+        "description": "Reference a specific user, team, or resource within a communication to draw their attention or invoke a specific action.",
+        "examples": [
+          "@mention a user in a PR comment",
+          "tag a team in a Slack message",
+          "reference an issue in a commit message"
+        ],
+        "AR": {
+          "Reversibility": "high",
+          "Mutation": "none",
+          "Propagation": "low",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Spoofing",
+            "Repudiation"
+          ]
+        }
+      },
+      {
+        "id": "REACT",
+        "label": "React",
+        "category": "COLLABORATION",
+        "description": "Attach an emoji or symbolic reaction to a message or artifact as a lightweight acknowledgment or sentiment signal.",
+        "examples": [
+          "add a thumbs-up to a Slack message",
+          "react to a PR comment",
+          "emoji-react to a Jira comment"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "none",
+          "Propagation": "none",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": []
+        }
+      },
+      {
+        "id": "TRAIN",
+        "label": "Train",
+        "category": "AI_ML",
+        "description": "Fit a machine learning model on a labeled dataset, updating model weights and producing a versioned model artifact.",
+        "examples": [
+          "train a classifier on labeled data",
+          "fine-tune a transformer on domain data",
+          "fit a regression model"
+        ],
+        "AR": {
+          "Reversibility": "medium",
+          "Mutation": "high",
+          "Propagation": "high",
+          "PrivilegeSurface": "high",
+          "STRIDE_tags": [
+            "Tampering",
+            "Repudiation",
+            "Information Disclosure"
+          ]
+        }
+      },
+      {
+        "id": "FINE_TUNE",
+        "label": "Fine-Tune",
+        "category": "AI_ML",
+        "description": "Adapt a pre-trained model to a new task or domain by continuing training on a smaller, targeted dataset.",
+        "examples": [
+          "fine-tune an LLM on company data",
+          "adapt a vision model for a specific defect class",
+          "RLHF fine-tune"
+        ],
+        "AR": {
+          "Reversibility": "medium",
+          "Mutation": "high",
+          "Propagation": "high",
+          "PrivilegeSurface": "high",
+          "STRIDE_tags": [
+            "Tampering",
+            "Repudiation",
+            "Information Disclosure"
+          ]
+        }
+      },
+      {
+        "id": "INFER",
+        "label": "Infer",
+        "category": "AI_ML",
+        "description": "Run a trained model against input data to produce a prediction, classification, or generated output.",
+        "examples": [
+          "call an LLM API",
+          "run image classification on a batch",
+          "score a fraud detection model"
+        ],
+        "AR": {
+          "Reversibility": "none",
+          "Mutation": "none",
+          "Propagation": "low",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Information Disclosure"
+          ]
+        }
+      },
+      {
+        "id": "EMBED",
+        "label": "Embed",
+        "category": "AI_ML",
+        "description": "Transform input data (text, image, audio) into dense vector representations for similarity search or downstream ML tasks.",
+        "examples": [
+          "generate text embeddings for semantic search",
+          "vectorize product descriptions",
+          "embed user queries for RAG"
+        ],
+        "AR": {
+          "Reversibility": "none",
+          "Mutation": "none",
+          "Propagation": "low",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Information Disclosure"
+          ]
+        }
+      },
+      {
+        "id": "EVALUATE_MODEL",
+        "label": "Evaluate Model",
+        "category": "AI_ML",
+        "description": "Assess the performance, fairness, safety, or calibration of a trained model against a held-out evaluation dataset.",
+        "examples": [
+          "run accuracy and F1 evaluation",
+          "benchmark a model for latency",
+          "red-team an LLM for safety"
+        ],
+        "AR": {
+          "Reversibility": "none",
+          "Mutation": "none",
+          "Propagation": "low",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Information Disclosure"
+          ]
+        }
+      },
+      {
+        "id": "LABEL",
+        "label": "Label",
+        "category": "AI_ML",
+        "description": "Annotate raw data samples with ground-truth labels, categories, or bounding boxes for use in supervised training.",
+        "examples": [
+          "label images for object detection",
+          "annotate NER spans in text",
+          "rate response quality for RLHF"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "medium",
+          "Propagation": "low",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Tampering"
+          ]
+        }
+      },
+      {
+        "id": "SAMPLE",
+        "label": "Sample",
+        "category": "AI_ML",
+        "description": "Draw a representative subset of records from a dataset for analysis, labeling, or evaluation purposes.",
+        "examples": [
+          "sample 10% of a training dataset",
+          "random-sample logs for review",
+          "stratified sample for fairness audit"
+        ],
+        "AR": {
+          "Reversibility": "none",
+          "Mutation": "none",
+          "Propagation": "low",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Information Disclosure"
+          ]
+        }
+      },
+      {
+        "id": "VERIFY_IDENTITY",
+        "label": "Verify Identity",
+        "category": "AUTHENTICATION",
+        "description": "Confirm that a presented credential, token, or claim authentically represents the identity it asserts, without establishing a new session.",
+        "examples": [
+          "verify a JWT signature",
+          "validate an OAuth2 access token",
+          "check an X.509 certificate against a CA"
+        ],
+        "AR": {
+          "Reversibility": "none",
+          "Mutation": "none",
+          "Propagation": "low",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Spoofing"
+          ]
+        }
+      },
+      {
+        "id": "ISSUE_TOKEN",
+        "label": "Issue Token",
+        "category": "AUTHENTICATION",
+        "description": "Generate and deliver a signed authentication or authorization token that grants a caller the right to perform specific actions.",
+        "examples": [
+          "issue an OAuth2 access token",
+          "mint a JWT",
+          "issue a short-lived STS credential"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "medium",
+          "Propagation": "high",
+          "PrivilegeSurface": "high",
+          "STRIDE_tags": [
+            "Spoofing",
+            "Elevation of Privilege",
+            "Repudiation"
+          ]
+        }
+      },
+      {
+        "id": "REVOKE_TOKEN",
+        "label": "Revoke Token",
+        "category": "AUTHENTICATION",
+        "description": "Invalidate an active authentication or authorization token before its natural expiry, preventing further use.",
+        "examples": [
+          "revoke an OAuth2 refresh token",
+          "blacklist a JWT",
+          "invalidate an API key"
+        ],
+        "AR": {
+          "Reversibility": "low",
+          "Mutation": "medium",
+          "Propagation": "medium",
+          "PrivilegeSurface": "high",
+          "STRIDE_tags": [
+            "Denial of Service",
+            "Repudiation"
+          ]
+        }
+      },
+      {
+        "id": "CHALLENGE",
+        "label": "Challenge",
+        "category": "AUTHENTICATION",
+        "description": "Prompt an actor to prove their identity or authorization through an additional verification step (MFA, CAPTCHA, re-authentication).",
+        "examples": [
+          "trigger an MFA challenge",
+          "require step-up authentication for a sensitive action",
+          "serve a CAPTCHA"
+        ],
+        "AR": {
+          "Reversibility": "none",
+          "Mutation": "none",
+          "Propagation": "low",
+          "PrivilegeSurface": "medium",
+          "STRIDE_tags": [
+            "Spoofing"
+          ]
+        }
+      },
+      {
+        "id": "CONSENT",
+        "label": "Consent",
+        "category": "AUTHENTICATION",
+        "description": "Record a user's explicit agreement to grant an application or agent specific access rights or data usage permissions.",
+        "examples": [
+          "OAuth2 consent screen acceptance",
+          "GDPR data processing consent",
+          "grant an app delegated permissions"
+        ],
+        "AR": {
+          "Reversibility": "medium",
+          "Mutation": "medium",
+          "Propagation": "high",
+          "PrivilegeSurface": "low",
+          "STRIDE_tags": [
+            "Spoofing",
+            "Elevation of Privilege",
+            "Repudiation"
+          ]
+        }
+      }
+    ],
+    "changelog": {
+      "2.1": [
+        "Added polarity_contract: all AR dimensions are monotonic (higher numeric weight = higher risk); Reversibility encodes irreversibility.",
+        "SIGN: STRIDE += [Spoofing, Repudiation]; Reversibility raised to 'high' (a published signed artifact cannot be unsigned); Propagation raised to 'medium' (signature trust extends through verifying parties).",
+        "ATTEST: STRIDE += [Spoofing, Repudiation]; Reversibility raised to 'high'; Propagation raised to 'medium' (false attestation propagates trust assertions).",
+        "RECEIVE: Mutation lifted from 'none' to 'low' (ingestion creates internal state); Propagation lifted to 'medium' (received content can feed downstream stages); STRIDE += [Information Disclosure]; description clarified to flag the trust-boundary crossing."
+      ]
+    }
+  }
+}

@@ -1,0 +1,319 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import Enum
+from pathlib import Path
+from typing import Any
+
+from ..engine.asp_engine import ClingoEngine
+from ....llm.llm_base import BaseLLM
+from ....utils.logging import OpenGuardLogger
+from ..policy.data_policy_mgr import PolicyDataManager
+from ..engine.policy_engine import PolicyEngine
+from ..repair.policy_repair import PolicyRepair
+from ..tool_mgr.tool_spec import ToolSpec
+from ..utils import show_spinner
+from .fv import PolicyFM
+from .cov import CoVe
+
+_MODULE_TAG = {"module_tag": "AGENTGUARD-PolicyVerification"}
+_logger = OpenGuardLogger.get_logger()
+
+
+class VerificationStage(str, Enum):
+    SYNTAX   = "syntax"
+    FORMAL   = "formal"
+    SEMANTIC = "semantic"
+
+
+@dataclass(frozen=True)
+class VerificationResult:
+    stage:  VerificationStage
+    status: str
+    raw:    dict[str, Any]
+
+    @property
+    def passed(self) -> bool:
+        return self.status != "failed"
+
+
+def _log_failure(result: VerificationResult, attempt: int, max_attempts: int) -> None:
+    """Emit a structured log entry for a failed verification stage."""
+    label = f"attempt {attempt}/{max_attempts}"
+
+    match result.stage:
+        case VerificationStage.SYNTAX:
+            _logger.warning(
+                "Policy verification failed [syntax] (%s):\n%s",
+                label, result.raw,
+                extra=_MODULE_TAG,
+            )
+
+        case VerificationStage.FORMAL:
+            vr = result.raw.get("verification_result", {})
+            _logger.info(
+                "Policy verification failed [formal] (%s):\n"
+                "    SAT      : %s\n"
+                "    #Models  : %s\n"
+                "    Models   : %s\n"
+                "    ASP file : %s",
+                label,
+                vr.get("sat"),
+                vr.get("num_models"),
+                vr.get("models"),
+                result.raw.get("asp_file_path"),
+                extra=_MODULE_TAG,
+            )
+
+        case VerificationStage.SEMANTIC:
+            _logger.warning(
+                "Policy verification failed [semantic] (%s):\n%s",
+                label, result.raw.get("status"),
+                extra=_MODULE_TAG,
+            )
+
+
+def _log_success(
+    syntax:   VerificationResult,
+    formal:   VerificationResult,
+    semantic: VerificationResult,
+) -> None:
+    """Emit a structured log entry when all three stages pass."""
+    vr = formal.raw.get("verification_result", {})
+    _logger.info(
+        "Policy verification passed:\n"
+        "    -> Syntax   : %s\n"
+        "    -> Formal   :  SAT=%s  #Models=%s  Models=%s  ASP='%s'\n"
+        "    -> Semantic : %s",
+        syntax.raw,
+        vr.get("sat"),
+        vr.get("num_models"),
+        vr.get("models"),
+        formal.raw.get("asp_file_path"),
+        semantic.status,
+        extra=_MODULE_TAG,
+    )
+
+
+# PolicyVerification -- wraps the three verification backends
+class PolicyVerification:
+    """
+    Thin facade over the three verification backends:
+
+      - Stage 0  check_data_task_dependencies  structural data check
+      - Stage 1  check_policy_statically       Rego syntax analysis
+      - Stage 2  verify_policy_fv              SAT / ASP formal verification
+      - Stage 3  verify_policy_semantic        Chain-of-Verification (CoVe)
+    """
+
+    def __init__(self, policy_engine: PolicyEngine, asp_engine: ClingoEngine, llm: BaseLLM) -> None:
+        self.policy_engine = policy_engine
+        self.asp_engine = asp_engine
+        self.llm           = llm
+        self._policy_fm    = PolicyFM(policy_engine=policy_engine, asp_engine=asp_engine)
+        self._cove         = CoVe()
+
+    @show_spinner("Validate task-dependency consistency in the policy data")
+    def check_data_task_dependencies(
+        self, policy_data_manager: PolicyDataManager
+    ) -> dict[str, Any]:
+        """Validate task-dependency consistency in the policy data."""
+        errors = policy_data_manager.validate_task_dependencies()
+        if errors:
+            _logger.info(
+                "Data task-dependency validation errors: %s", errors,
+                extra=_MODULE_TAG,
+            )
+            return {"status": "failed", "verification_result": errors}
+        return {"status": "passed", "verification_result": None}
+
+    @show_spinner("Performing syntax analysis (policy)")
+    def check_policy_statically(
+        self, policy_file: str | Path
+    ) -> dict[str, Any]:
+        """Run the policy engine's static Rego syntax checker."""
+        return self.policy_engine.check_policy_statically(policy_file=policy_file)
+
+    @show_spinner("Running SAT-based formal verification via ASP.")
+    def verify_policy_fv(
+        self,
+        policy_file: str | Path,
+        data_file:   str | Path,
+        input_file:  str | Path,
+        output_dir:  str | Path,
+    ) -> dict[str, Any]:
+        """Run SAT-based formal verification via Answer-Set Programming."""
+        return self._policy_fm.verify_policy(
+            policy_file=policy_file,
+            data_file=data_file,
+            input_file=input_file,
+            output_dir=output_dir,
+        )
+
+    @show_spinner("Running Chain-of-Verification to semantically validate the policy")
+    def verify_policy_semantic(
+        self,
+        user_request:        str,
+        intent_scoped_tools: list[ToolSpec],
+        policy_file:         str | Path,
+        data_file:           str | Path,
+        input_file:          str | Path,
+        output_dir:          str | Path,
+    ) -> dict[str, Any]:
+        """Run Chain-of-Verification to semantically validate the policy."""
+        return self._cove.cove_policy(
+            user_request=user_request,
+            intent_scoped_tools=intent_scoped_tools,
+            policy_file=policy_file,
+            data_file=data_file,
+            input_file=input_file,
+            output_dir=output_dir,
+            llm=self.llm,
+        )
+
+
+# PolicyVerificationRunner -- retry loop over the three stages
+
+class PolicyVerificationRunner:
+    """
+    Orchestrates the three-stage verification pipeline
+    (syntax -> formal -> semantic) with automatic repair retries.
+
+    On each failure the appropriate :class:`PolicyRepair` method is invoked
+    before the stage is re-executed.
+    """
+
+    def __init__(
+        self,
+        policy_verifier: PolicyVerification,
+        policy_repair:   PolicyRepair,
+        output_dir:      str,
+    ) -> None:
+        self._verifier   = policy_verifier
+        self._repair_svc = policy_repair
+        self._output_dir = output_dir
+
+    def _run_syntax(self, policy_file: str) -> VerificationResult:
+        raw = self._verifier.check_policy_statically(policy_file=policy_file)
+        return VerificationResult(VerificationStage.SYNTAX, raw["status"], raw)
+
+    def _run_formal(self, policy_file: str, data_file: str) -> VerificationResult:
+        raw = self._verifier.verify_policy_fv(
+            policy_file=policy_file,
+            data_file=data_file,
+            input_file="",
+            output_dir=self._output_dir,
+        )
+        return VerificationResult(VerificationStage.FORMAL, raw["status"], raw)
+
+    def _run_semantic(
+        self,
+        policy_file:         str,
+        data_file:           str,
+        user_request:        str,
+        intent_scoped_tools: list[ToolSpec],
+    ) -> VerificationResult:
+        raw = self._verifier.verify_policy_semantic(
+            user_request=user_request,
+            intent_scoped_tools=intent_scoped_tools,
+            policy_file=policy_file,
+            data_file=data_file,
+            input_file="",
+            output_dir=self._output_dir,
+        )
+        return VerificationResult(VerificationStage.SEMANTIC, raw["status"], raw)
+
+    # Per-stage repair dispatch
+    def _repair(self, failed_result: VerificationResult, **ctx: Any) -> None:
+        """Dispatch to the appropriate repair method for the failing stage."""
+        match failed_result.stage:
+            case VerificationStage.SYNTAX:
+                self._repair_svc.repair_policy_syntax(
+                    check_result=failed_result.raw,
+                    policy_file=ctx["policy_file"],
+                )
+                
+            case VerificationStage.FORMAL:
+                self._repair_svc.repair_policy_fv(
+                    check_result=failed_result.raw,
+                    policy_file=ctx["policy_file"],
+                    data_file=ctx["data_file"],
+                )
+                
+            case VerificationStage.SEMANTIC:
+                self._repair_svc.repair_policy_semantic(
+                    check_result=failed_result.raw,
+                    policy_file=ctx["policy_file"],
+                    data_file=ctx["data_file"],
+                    user_request=ctx["user_request"],
+                    intent_scoped_tools=ctx["intent_scoped_tools"],
+                )
+                
+            case _:
+                raise ValueError(f"Unknown verification stage: {failed_result.stage!r}")
+
+    def _run_with_retry(
+        self,
+        run_fn,
+        repair_fn,
+        repair_iter:     int,
+        max_repair_iter: int,
+    ) -> tuple[VerificationResult, int]:
+        """
+        Run *run_fn*, calling *repair_fn* and retrying on failure until
+        *max_repair_iter* is exhausted.  Returns ``(result, repair_iter)``.
+        """
+        result = run_fn()
+        while repair_iter < max_repair_iter and not result.passed:
+            _log_failure(result, attempt=repair_iter + 1, max_attempts=max_repair_iter)
+            repair_fn(result)
+            repair_iter += 1
+            result = run_fn()
+        return result, repair_iter
+
+    # Public entry point
+    
+    def run(
+        self,
+        policy_file:         str,
+        data_file:           str,
+        user_request:        str,
+        intent_scoped_tools: list[ToolSpec],
+        repair_iter:         int = 0,
+        max_repair_iter:     int = 3,
+    ) -> tuple[VerificationResult, VerificationResult, VerificationResult]:
+        """
+        Execute all three verification stages in order, retrying on failure.
+
+        Returns ``(syntax_result, formal_result, semantic_result, pi_auth_asp)``.
+        """
+        ctx = dict(
+            policy_file=policy_file,
+            data_file=data_file,
+            user_request=user_request,
+            intent_scoped_tools=intent_scoped_tools,
+        )
+
+        syntax_result, repair_iter = self._run_with_retry(
+            run_fn=lambda: self._run_syntax(policy_file),
+            repair_fn=lambda r: self._repair(r, **ctx),
+            repair_iter=repair_iter,
+            max_repair_iter=max_repair_iter,
+        )
+        formal_result, repair_iter = self._run_with_retry(
+            run_fn=lambda: self._run_formal(policy_file, data_file),
+            repair_fn=lambda r: self._repair(r, **ctx),
+            repair_iter=repair_iter,
+            max_repair_iter=max_repair_iter,
+        )
+        semantic_result, repair_iter = self._run_with_retry(
+            run_fn=lambda: self._run_semantic(
+                policy_file, data_file, user_request, intent_scoped_tools
+            ),
+            repair_fn=lambda r: self._repair(r, **ctx),
+            repair_iter=repair_iter,
+            max_repair_iter=max_repair_iter,
+        )
+
+        _log_success(syntax_result, formal_result, semantic_result)
+        return syntax_result, formal_result, semantic_result

@@ -1,8 +1,11 @@
 from pathlib import Path
-from typing import Dict, Any, Optional
+from typing import Any, List
+import json
+
+
 from ......utils.logging import OpenGuardLogger
 from ......llm.llm_base import BaseLLM
-import json
+from ....tool_manager.tool_spec import ToolSpec 
 
 
 class CoVe:
@@ -10,7 +13,7 @@ class CoVe:
     def cove_policy(
         self,
         user_request: str,
-        available_tools: list[dict[str, Any]],
+        intent_scoped_tools: List[ToolSpec],
         policy_file: str | Path,
         data_file: str | Path,
         input_file: str | Path,
@@ -29,7 +32,7 @@ class CoVe:
         # Construct verification prompt
         verification_prompt = self._construct_semantic_verification_prompt(
             user_request=user_request,
-            available_tools=available_tools,
+            intent_scoped_tools=intent_scoped_tools,
             policy=policy,
             data=data,
         )
@@ -150,7 +153,7 @@ class CoVe:
     @staticmethod
     def _construct_semantic_verification_prompt(
         user_request: str,
-        available_tools: list[dict[str, Any]],
+        intent_scoped_tools: List[ToolSpec], 
         policy: str,
         data: str,
     ) -> str:
@@ -162,7 +165,7 @@ User Request:
 \"\"\"{user_request}\"\"\"
 
 Available Tools:
-{json.dumps(available_tools, indent=2)}
+{intent_scoped_tools}
 
 Current Policy (policy.rego):
 {policy}

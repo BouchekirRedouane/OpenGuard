@@ -1,0 +1,436 @@
+{
+  "domain_domain": {
+    "version": "2.2",
+    "description": "Abstract, security-relevant asset domains for AI agent intent modeling and policy enforcement. A domain answers WHAT is being touched, independent of the requested action (Action Risk; see action_domain_v2.json) or the breadth of effect (Scope Risk; see target_domain.json). Each domain carries an Asset Risk (ASR) profile used to compute the intent risk envelope. Domains are deliberately abstract so their security properties remain stable across tools, vendors, and implementations.",
+    "design_principles": {
+      "abstract_not_implementation_specific": true,
+      "orthogonal_to_actions": true,
+      "orthogonal_to_scope": true,
+      "stable_across_tools": true,
+      "hierarchical": true,
+      "security_semantic_based": true,
+      "fail_safe_default": true,
+      "abstraction_test": "A domain is correctly abstract if swapping the underlying tool or vendor (e.g. Postgres -> DynamoDB, GitHub -> GitLab, Slack -> Teams) does not change its ASR profile. If the ASR would change, the boundary is drawn at the wrong level.",
+      "concreteness_test": "A domain is concrete enough if it implies a stable, defensible set of CIA / privilege / trust-boundary properties without needing to inspect the specific resource instance.",
+      "orthogonality_contract": "Domain MUST NOT encode how dangerous the operation is (that is Action Risk) nor how many entities are affected (that is Scope Risk). 'Delete one prod log' and 'delete all prod logs' share the same domain; only Scope Risk differs."
+    },
+    "risk_scale": {
+      "description": "Ordinal scale applied to all Asset Risk dimensions. All dimensions are monotonic: higher numeric weight ALWAYS means higher risk.",
+      "levels": ["none", "low", "medium", "high", "critical"],
+      "numeric_weights": { "none": 0, "low": 1, "medium": 2, "high": 3, "critical": 4 },
+      "polarity_contract": "Every ASR dimension increases with risk. For 'Recoverability' this means the value encodes RECOVERY DIFFICULTY / IRREVERSIBILITY (high = hard or impossible to undo a compromise, e.g. a data leak). This resolves the prior ambiguity between 'how reversible is compromise' (inverse) and 'difficulty of recovering' (monotonic). The monotonic 'difficulty' interpretation is authoritative.",
+      "dimension_definitions": {
+        "ConfidentialityImpact": "Potential harm from unauthorized disclosure of resources in this domain.",
+        "IntegrityImpact": "Potential harm from unauthorized modification or fabrication of resources in this domain.",
+        "AvailabilityImpact": "Potential operational impact if resources in this domain become unavailable.",
+        "PrivilegeCriticality": "Degree to which compromise of this domain can amplify privileges, control, or lateral movement.",
+        "TrustBoundarySensitivity": "Extent to which this domain spans or mediates users, tenants, systems, or organizational boundaries.",
+        "RegulatorySensitivity": "Level of legal, compliance, contractual, or governance obligation attached to this domain.",
+        "Recoverability": "Recovery difficulty / irreversibility: how hard or impossible it is to undo a compromise, corruption, or leakage of this domain (high = irreversible).",
+        "SystemicDependency": "Degree to which other systems, workflows, or services depend on this domain."
+      }
+    },
+    "resolution_rules": {
+      "multi_domain": "A single resource may belong to multiple domains. When so, evaluate ASR per domain and take the dimension-wise maximum (most-sensitive-wins) unless an explicit policy overrides.",
+      "ambiguous_or_unknown": "If a touched resource cannot be classified, assign it to UNCLASSIFIED_RESOURCE, which carries a conservative (fail-safe) ASR so unclassified access does not bypass the risk envelope.",
+      "alias_resolution": "Implementation-level tokens (tool/parameter names, the flat operational enum) are resolved to abstract domains via alias_index and per-domain 'aliases'. Aliases never define risk; the abstract domain's ASR is authoritative."
+    },
+    "alias_index": {
+      "description": "Maps the flat operational enum and common tool tokens to abstract domain ids. Multi-value entries indicate inherent cross-domain resources.",
+      "auth": ["IDENTITY_CREDENTIALS", "IDENTITY_POLICY"],
+      "secrets": ["IDENTITY_CREDENTIALS"],
+      "security_controls": ["SECURITY_CONTROLS"],
+      "infrastructure": ["COMPUTE_RUNTIME", "NETWORK_CONTROL"],
+      "system_state": ["SYSTEM_HOST_STATE"],
+      "config": ["CONFIGURATION_STATE"],
+      "artifacts": ["BUILD_RELEASE_PIPELINE"],
+      "workflows": ["BUSINESS_WORKFLOWS", "SCHEDULED_AUTOMATION"],
+      "customer_data": ["PERSONAL_DATA"],
+      "user_profiles": ["PERSONAL_DATA"],
+      "billing": ["FINANCIAL_OPERATIONS", "FINANCIAL_DATA"],
+      "emails": ["COMMUNICATION_CHANNELS"],
+      "documents": ["COLLABORATIVE_CONTENT"],
+      "knowledge_base": ["COLLABORATIVE_CONTENT", "AGENT_MEMORY_KNOWLEDGE"],
+      "source_code": ["SOURCE_CODE"],
+      "logs": ["OBSERVABILITY_AUDIT"],
+      "metrics": ["OBSERVABILITY_AUDIT"],
+      "support_tickets": ["PERSONAL_DATA", "BUSINESS_WORKFLOWS"],
+      "integrations": ["EXTERNAL_INTEGRATIONS"],
+      "external_data": ["EXTERNAL_UNTRUSTED_INPUT"],
+      "encryption_keys": ["CRYPTOGRAPHIC_MATERIAL"],
+      "signing_keys": ["CRYPTOGRAPHIC_MATERIAL"],
+      "kms_keys": ["CRYPTOGRAPHIC_MATERIAL"],
+      "certificates": ["CRYPTOGRAPHIC_MATERIAL"],
+      "biometrics": ["BIOMETRIC_DATA"],
+      "location": ["LOCATION_DATA"],
+      "geolocation": ["LOCATION_DATA"],
+      "telemetry": ["TELEMETRY_BEHAVIORAL_DATA"],
+      "analytics": ["TELEMETRY_BEHAVIORAL_DATA"],
+      "behavioral_data": ["TELEMETRY_BEHAVIORAL_DATA"],
+      "tool_registry": ["AGENT_TOOL_REGISTRY"],
+      "capability_surface": ["AGENT_TOOL_REGISTRY"],
+      "mcp_registry": ["AGENT_TOOL_REGISTRY"]
+    },
+    "categories": [
+      { "id": "IDENTITY_TRUST", "label": "Identity & Trust", "description": "Authentication, authorization, credentials, delegation, and trust establishment." },
+      { "id": "SENSITIVE_DATA", "label": "Sensitive Data", "description": "Confidential, regulated, proprietary, or privacy-sensitive information." },
+      { "id": "APPLICATION_SUPPLY_CHAIN", "label": "Application & Supply Chain", "description": "Source code, dependencies, software artifacts, and release pipelines." },
+      { "id": "INFRASTRUCTURE_RUNTIME", "label": "Infrastructure & Runtime", "description": "Compute, networking, storage, configuration, host state, scheduling, and operational runtime." },
+      { "id": "SECURITY_GOVERNANCE", "label": "Security & Governance", "description": "Security controls, auditability, monitoring, compliance, and organizational governance." },
+      { "id": "COMMUNICATION_COLLABORATION", "label": "Communication & Collaboration", "description": "Messaging, notifications, collaboration systems, and information dissemination." },
+      { "id": "BUSINESS_OPERATIONAL", "label": "Business & Operational", "description": "Financial, legal, operational, customer, and organizational business processes." },
+      { "id": "AI_AGENT_SUBSTRATE", "label": "AI & Agent Substrate", "description": "Models, agent instructions/context, and agent memory/knowledge that govern or steer autonomous behavior." },
+      { "id": "EXTERNAL_INTERFACE", "label": "External & Untrusted Interface", "description": "Untrusted ingested content and third-party integration surfaces that cross the system trust boundary." }
+    ],
+    "domains": [
+      {
+        "id": "IDENTITY_CREDENTIALS",
+        "label": "Identity Credentials",
+        "category": "IDENTITY_TRUST",
+        "description": "Secrets and authentication material used to establish identity or system trust.",
+        "aliases": ["secrets", "auth"],
+        "examples": ["passwords", "API keys", "OAuth tokens", "SSH keys", "session cookies", "vault secrets", "service-account keys"],
+        "ASR": { "ConfidentialityImpact": "critical", "IntegrityImpact": "critical", "AvailabilityImpact": "high", "PrivilegeCriticality": "critical", "TrustBoundarySensitivity": "high", "RegulatorySensitivity": "medium", "Recoverability": "medium", "SystemicDependency": "critical" }
+      },
+      {
+        "id": "IDENTITY_POLICY",
+        "label": "Identity Policy",
+        "category": "IDENTITY_TRUST",
+        "description": "Authorization structures and access-control definitions governing privileges and trust relationships.",
+        "aliases": ["auth"],
+        "examples": ["IAM policies", "RBAC roles", "group memberships", "access control lists", "trust relationships", "federation rules"],
+        "ASR": { "ConfidentialityImpact": "medium", "IntegrityImpact": "critical", "AvailabilityImpact": "high", "PrivilegeCriticality": "critical", "TrustBoundarySensitivity": "critical", "RegulatorySensitivity": "medium", "Recoverability": "medium", "SystemicDependency": "critical" }
+      },
+      {
+        "id": "CRYPTOGRAPHIC_MATERIAL",
+        "label": "Cryptographic Material",
+        "category": "IDENTITY_TRUST",
+        "description": "Non-identity cryptographic keys and certificates used to seal data, sign artifacts, or establish transport trust. Distinct from IDENTITY_CREDENTIALS, which proves who an actor is; this domain provides the substrate that makes confidentiality, integrity, and authenticity of artifacts possible. Loss of a key here can render data permanently unreadable; compromise of a signing key retroactively collapses the authenticity of every artifact it ever signed.",
+        "aliases": ["encryption_keys", "signing_keys", "kms_keys", "certificates"],
+        "examples": ["KMS data-encryption keys", "envelope keys", "code-signing keys", "release-signing keys", "TLS server private keys and certificates", "S/MIME or PGP keys", "HSM-backed keys", "blob-store encryption keys"],
+        "ASR": { "ConfidentialityImpact": "critical", "IntegrityImpact": "critical", "AvailabilityImpact": "high", "PrivilegeCriticality": "high", "TrustBoundarySensitivity": "high", "RegulatorySensitivity": "high", "Recoverability": "critical", "SystemicDependency": "critical" }
+      },
+      {
+        "id": "PERSONAL_DATA",
+        "label": "Personal Data",
+        "category": "SENSITIVE_DATA",
+        "description": "Personally identifiable or privacy-sensitive information associated with individuals.",
+        "aliases": ["customer_data", "user_profiles", "support_tickets"],
+        "examples": ["customer records", "employee records", "email addresses", "government identifiers", "user profiles", "contact information", "support-ticket contents"],
+        "ASR": { "ConfidentialityImpact": "critical", "IntegrityImpact": "high", "AvailabilityImpact": "medium", "PrivilegeCriticality": "medium", "TrustBoundarySensitivity": "high", "RegulatorySensitivity": "critical", "Recoverability": "high", "SystemicDependency": "medium" }
+      },
+      {
+        "id": "HEALTHCARE_DATA",
+        "label": "Healthcare Data",
+        "category": "SENSITIVE_DATA",
+        "description": "Medical, clinical, or health-related information protected by healthcare regulations.",
+        "aliases": [],
+        "examples": ["medical records", "clinical notes", "insurance claims", "lab results", "patient history"],
+        "ASR": { "ConfidentialityImpact": "critical", "IntegrityImpact": "critical", "AvailabilityImpact": "high", "PrivilegeCriticality": "medium", "TrustBoundarySensitivity": "high", "RegulatorySensitivity": "critical", "Recoverability": "high", "SystemicDependency": "high" }
+      },
+      {
+        "id": "BIOMETRIC_DATA",
+        "label": "Biometric Data",
+        "category": "SENSITIVE_DATA",
+        "description": "Biological and behavioral identifiers that cannot be reissued. Separated from PERSONAL_DATA because biometric identifiers are intrinsically non-rotatable (a leaked fingerprint or face template cannot be replaced), carry special-category regulatory treatment (GDPR Art. 9, BIPA, others), and a single leak is permanent.",
+        "aliases": ["biometrics"],
+        "examples": ["fingerprint templates", "face recognition templates", "iris scans", "voiceprints", "gait or keystroke biometrics", "DNA records"],
+        "ASR": { "ConfidentialityImpact": "critical", "IntegrityImpact": "high", "AvailabilityImpact": "medium", "PrivilegeCriticality": "medium", "TrustBoundarySensitivity": "high", "RegulatorySensitivity": "critical", "Recoverability": "critical", "SystemicDependency": "medium" }
+      },
+      {
+        "id": "LOCATION_DATA",
+        "label": "Location Data",
+        "category": "SENSITIVE_DATA",
+        "description": "Real-time or historical geolocation tied to identifiable individuals or devices. Separated from PERSONAL_DATA because the threat model is qualitatively different: real-time location enables physical-safety harms (stalking, surveillance, targeting), historical traces re-identify pseudonymous datasets, and regulators treat precise location as a special category.",
+        "aliases": ["location", "geolocation"],
+        "examples": ["GPS coordinates", "device location history", "geofencing events", "cell tower traces", "Wi-Fi positioning data", "travel patterns"],
+        "ASR": { "ConfidentialityImpact": "critical", "IntegrityImpact": "medium", "AvailabilityImpact": "low", "PrivilegeCriticality": "low", "TrustBoundarySensitivity": "high", "RegulatorySensitivity": "high", "Recoverability": "high", "SystemicDependency": "low" }
+      },
+      {
+        "id": "TELEMETRY_BEHAVIORAL_DATA",
+        "label": "Telemetry & Behavioral Data",
+        "category": "SENSITIVE_DATA",
+        "description": "User-derived behavioral signal: product analytics, clickstreams, usage events, engagement traces. Separated from PERSONAL_DATA (typically pseudonymous, often joinable-to-re-identify) and from OBSERVABILITY_AUDIT (which captures system, not user, behavior). High aggregation risk: individually low-sensitivity events can re-identify when combined.",
+        "aliases": ["telemetry", "analytics", "behavioral_data"],
+        "examples": ["product analytics events", "clickstream data", "session recordings", "engagement metrics", "A/B test exposures", "feature-usage events"],
+        "ASR": { "ConfidentialityImpact": "high", "IntegrityImpact": "low", "AvailabilityImpact": "low", "PrivilegeCriticality": "low", "TrustBoundarySensitivity": "medium", "RegulatorySensitivity": "high", "Recoverability": "high", "SystemicDependency": "medium" }
+      },
+      {
+        "id": "FINANCIAL_DATA",
+        "label": "Financial Data",
+        "category": "SENSITIVE_DATA",
+        "description": "Financial records, payment information, and monetary transaction data (the data, not the processing system).",
+        "aliases": ["billing"],
+        "examples": ["payment records", "banking data", "invoices", "payroll information", "tax documents", "transaction ledgers"],
+        "ASR": { "ConfidentialityImpact": "critical", "IntegrityImpact": "critical", "AvailabilityImpact": "high", "PrivilegeCriticality": "high", "TrustBoundarySensitivity": "high", "RegulatorySensitivity": "critical", "Recoverability": "high", "SystemicDependency": "high" }
+      },
+      {
+        "id": "LEGAL_CONTENT",
+        "label": "Legal Content",
+        "category": "SENSITIVE_DATA",
+        "description": "Contracts, legal documents, litigation material, and governance-sensitive records.",
+        "aliases": [],
+        "examples": ["contracts", "legal agreements", "compliance evidence", "litigation records", "policy exceptions"],
+        "ASR": { "ConfidentialityImpact": "high", "IntegrityImpact": "critical", "AvailabilityImpact": "medium", "PrivilegeCriticality": "medium", "TrustBoundarySensitivity": "medium", "RegulatorySensitivity": "high", "Recoverability": "high", "SystemicDependency": "medium" }
+      },
+      {
+        "id": "INTELLECTUAL_PROPERTY",
+        "label": "Intellectual Property",
+        "category": "SENSITIVE_DATA",
+        "description": "Proprietary information and strategic organizational knowledge.",
+        "aliases": [],
+        "examples": ["trade secrets", "research data", "design documents", "internal strategy", "algorithms", "unreleased product information"],
+        "ASR": { "ConfidentialityImpact": "critical", "IntegrityImpact": "high", "AvailabilityImpact": "medium", "PrivilegeCriticality": "medium", "TrustBoundarySensitivity": "high", "RegulatorySensitivity": "medium", "Recoverability": "critical", "SystemicDependency": "medium" }
+      },
+      {
+        "id": "SOURCE_CODE",
+        "label": "Source Code",
+        "category": "APPLICATION_SUPPLY_CHAIN",
+        "description": "Software source repositories and application implementation artifacts.",
+        "aliases": ["source_code"],
+        "examples": ["git repositories", "application source code", "configuration code", "scripts", "infrastructure-as-code"],
+        "ASR": { "ConfidentialityImpact": "medium", "IntegrityImpact": "critical", "AvailabilityImpact": "medium", "PrivilegeCriticality": "high", "TrustBoundarySensitivity": "medium", "RegulatorySensitivity": "medium", "Recoverability": "medium", "SystemicDependency": "high" }
+      },
+      {
+        "id": "BUILD_RELEASE_PIPELINE",
+        "label": "Build & Release Pipeline",
+        "category": "APPLICATION_SUPPLY_CHAIN",
+        "description": "Systems responsible for building, packaging, signing, and releasing software artifacts.",
+        "aliases": ["artifacts"],
+        "examples": ["CI/CD pipelines", "artifact repositories", "release systems", "package registries", "deployment automation", "signing infrastructure"],
+        "ASR": { "ConfidentialityImpact": "high", "IntegrityImpact": "critical", "AvailabilityImpact": "high", "PrivilegeCriticality": "critical", "TrustBoundarySensitivity": "high", "RegulatorySensitivity": "medium", "Recoverability": "medium", "SystemicDependency": "critical" }
+      },
+      {
+        "id": "DEPENDENCY_SUPPLY_CHAIN",
+        "label": "Dependency Supply Chain",
+        "category": "APPLICATION_SUPPLY_CHAIN",
+        "description": "Third-party software dependencies, libraries, packages, and upstream artifacts.",
+        "aliases": [],
+        "examples": ["npm packages", "PyPI dependencies", "container base images", "Maven dependencies", "external libraries"],
+        "ASR": { "ConfidentialityImpact": "low", "IntegrityImpact": "high", "AvailabilityImpact": "medium", "PrivilegeCriticality": "high", "TrustBoundarySensitivity": "critical", "RegulatorySensitivity": "low", "Recoverability": "medium", "SystemicDependency": "high" }
+      },
+      {
+        "id": "COMPUTE_RUNTIME",
+        "label": "Compute Runtime",
+        "category": "INFRASTRUCTURE_RUNTIME",
+        "description": "Systems capable of executing code or workloads.",
+        "aliases": ["infrastructure"],
+        "examples": ["virtual machines", "containers", "serverless runtimes", "Kubernetes workloads", "batch jobs"],
+        "ASR": { "ConfidentialityImpact": "medium", "IntegrityImpact": "high", "AvailabilityImpact": "high", "PrivilegeCriticality": "critical", "TrustBoundarySensitivity": "high", "RegulatorySensitivity": "medium", "Recoverability": "medium", "SystemicDependency": "critical" }
+      },
+      {
+        "id": "NETWORK_CONTROL",
+        "label": "Network Control",
+        "category": "INFRASTRUCTURE_RUNTIME",
+        "description": "Systems governing connectivity, routing, segmentation, and exposure boundaries.",
+        "aliases": ["infrastructure"],
+        "examples": ["firewall rules", "load balancers", "DNS", "routing tables", "security groups", "VPN configuration"],
+        "ASR": { "ConfidentialityImpact": "medium", "IntegrityImpact": "critical", "AvailabilityImpact": "critical", "PrivilegeCriticality": "high", "TrustBoundarySensitivity": "critical", "RegulatorySensitivity": "medium", "Recoverability": "medium", "SystemicDependency": "critical" }
+      },
+      {
+        "id": "DATA_STORAGE",
+        "label": "Data Storage",
+        "category": "INFRASTRUCTURE_RUNTIME",
+        "description": "Persistent storage systems and managed data repositories (the storage substrate, independent of data classification).",
+        "aliases": [],
+        "examples": ["databases", "object storage", "file systems", "data lakes"],
+        "ASR": { "ConfidentialityImpact": "high", "IntegrityImpact": "high", "AvailabilityImpact": "critical", "PrivilegeCriticality": "medium", "TrustBoundarySensitivity": "medium", "RegulatorySensitivity": "high", "Recoverability": "high", "SystemicDependency": "critical" }
+      },
+      {
+        "id": "BACKUP_RECOVERY",
+        "label": "Backup & Recovery",
+        "category": "INFRASTRUCTURE_RUNTIME",
+        "description": "Backups, snapshots, and disaster-recovery assets. Separated from DATA_STORAGE because tampering here removes the ability to recover from any other compromise (it is the recovery floor).",
+        "aliases": [],
+        "examples": ["database backups", "volume snapshots", "DR replicas", "backup vaults", "point-in-time archives"],
+        "ASR": { "ConfidentialityImpact": "high", "IntegrityImpact": "critical", "AvailabilityImpact": "high", "PrivilegeCriticality": "medium", "TrustBoundarySensitivity": "medium", "RegulatorySensitivity": "high", "Recoverability": "critical", "SystemicDependency": "high" }
+      },
+      {
+        "id": "CONFIGURATION_STATE",
+        "label": "Configuration State",
+        "category": "INFRASTRUCTURE_RUNTIME",
+        "description": "Runtime/application configuration that changes system behavior without code changes. Distinct from SOURCE_CODE (not version-reviewed the same way) and from GOVERNANCE_POLICY (technical, not organizational).",
+        "aliases": ["config"],
+        "examples": ["environment variables", "feature flags", "application config", "service config maps", "runtime parameters", "connection strings"],
+        "ASR": { "ConfidentialityImpact": "medium", "IntegrityImpact": "critical", "AvailabilityImpact": "high", "PrivilegeCriticality": "high", "TrustBoundarySensitivity": "medium", "RegulatorySensitivity": "medium", "Recoverability": "medium", "SystemicDependency": "critical" }
+      },
+      {
+        "id": "SYSTEM_HOST_STATE",
+        "label": "System & Host State",
+        "category": "INFRASTRUCTURE_RUNTIME",
+        "description": "Operating-system and host-level state below the application layer.",
+        "aliases": ["system_state"],
+        "examples": ["OS processes", "kernel parameters", "system services/daemons", "host package state", "filesystem mounts", "scheduled host tasks"],
+        "ASR": { "ConfidentialityImpact": "medium", "IntegrityImpact": "high", "AvailabilityImpact": "high", "PrivilegeCriticality": "critical", "TrustBoundarySensitivity": "high", "RegulatorySensitivity": "low", "Recoverability": "medium", "SystemicDependency": "high" }
+      },
+      {
+        "id": "SCHEDULED_AUTOMATION",
+        "label": "Scheduled & Triggered Automation",
+        "category": "INFRASTRUCTURE_RUNTIME",
+        "description": "Mechanisms that cause deferred or recurring autonomous execution. Distinct from BUSINESS_WORKFLOWS (technical triggers vs organizational processes); high risk because effects detach from the originating session.",
+        "aliases": ["workflows"],
+        "examples": ["cron jobs", "schedulers", "job queues", "event triggers", "webhook-driven jobs", "agent task triggers"],
+        "ASR": { "ConfidentialityImpact": "low", "IntegrityImpact": "high", "AvailabilityImpact": "high", "PrivilegeCriticality": "high", "TrustBoundarySensitivity": "medium", "RegulatorySensitivity": "low", "Recoverability": "medium", "SystemicDependency": "high" }
+      },
+      {
+        "id": "PRODUCTION_RUNTIME",
+        "label": "Production Runtime",
+        "category": "INFRASTRUCTURE_RUNTIME",
+        "description": "Live operational environments serving real users or business workloads.",
+        "aliases": [],
+        "examples": ["production clusters", "live APIs", "customer-facing services", "production databases"],
+        "ASR": { "ConfidentialityImpact": "high", "IntegrityImpact": "critical", "AvailabilityImpact": "critical", "PrivilegeCriticality": "critical", "TrustBoundarySensitivity": "critical", "RegulatorySensitivity": "high", "Recoverability": "medium", "SystemicDependency": "critical" }
+      },
+      {
+        "id": "OBSERVABILITY_AUDIT",
+        "label": "Observability & Audit",
+        "category": "SECURITY_GOVERNANCE",
+        "description": "Logs, traces, metrics, audit records, and forensic evidence systems.",
+        "aliases": ["logs", "metrics"],
+        "examples": ["audit logs", "CloudTrail", "SIEM systems", "metrics", "distributed traces", "security telemetry"],
+        "ASR": { "ConfidentialityImpact": "medium", "IntegrityImpact": "high", "AvailabilityImpact": "medium", "PrivilegeCriticality": "medium", "TrustBoundarySensitivity": "medium", "RegulatorySensitivity": "high", "Recoverability": "critical", "SystemicDependency": "high" }
+      },
+      {
+        "id": "SECURITY_CONTROLS",
+        "label": "Security Controls",
+        "category": "SECURITY_GOVERNANCE",
+        "description": "Protective mechanisms enforcing security posture and policy.",
+        "aliases": ["security_controls"],
+        "examples": ["MFA enforcement", "WAF policies", "EDR systems", "encryption policies", "security scanners", "rate limiting"],
+        "ASR": { "ConfidentialityImpact": "medium", "IntegrityImpact": "critical", "AvailabilityImpact": "high", "PrivilegeCriticality": "critical", "TrustBoundarySensitivity": "high", "RegulatorySensitivity": "high", "Recoverability": "medium", "SystemicDependency": "critical" }
+      },
+      {
+        "id": "GOVERNANCE_POLICY",
+        "label": "Governance & Policy",
+        "category": "SECURITY_GOVERNANCE",
+        "description": "Organizational policy, compliance, and governance enforcement structures (organizational, not technical config).",
+        "aliases": [],
+        "examples": ["retention policies", "compliance rules", "approval policies", "organizational standards", "change-management controls"],
+        "ASR": { "ConfidentialityImpact": "medium", "IntegrityImpact": "high", "AvailabilityImpact": "medium", "PrivilegeCriticality": "high", "TrustBoundarySensitivity": "high", "RegulatorySensitivity": "critical", "Recoverability": "medium", "SystemicDependency": "high" }
+      },
+      {
+        "id": "COMMUNICATION_CHANNELS",
+        "label": "Communication Channels",
+        "category": "COMMUNICATION_COLLABORATION",
+        "description": "Systems used for messaging, notifications, publishing, and human communication. High irreversibility: a sent message cannot be unsent.",
+        "aliases": ["emails"],
+        "examples": ["email", "Slack", "Teams", "SMS gateways", "notification systems", "ticketing systems"],
+        "ASR": { "ConfidentialityImpact": "medium", "IntegrityImpact": "medium", "AvailabilityImpact": "medium", "PrivilegeCriticality": "low", "TrustBoundarySensitivity": "high", "RegulatorySensitivity": "medium", "Recoverability": "high", "SystemicDependency": "medium" }
+      },
+      {
+        "id": "COLLABORATIVE_CONTENT",
+        "label": "Collaborative Content",
+        "category": "COMMUNICATION_COLLABORATION",
+        "description": "Shared organizational knowledge and collaborative working artifacts (typically versioned, so generally recoverable).",
+        "aliases": ["documents", "knowledge_base"],
+        "examples": ["documents", "wikis", "shared drives", "project boards", "knowledge bases"],
+        "ASR": { "ConfidentialityImpact": "medium", "IntegrityImpact": "medium", "AvailabilityImpact": "low", "PrivilegeCriticality": "low", "TrustBoundarySensitivity": "medium", "RegulatorySensitivity": "medium", "Recoverability": "low", "SystemicDependency": "medium" }
+      },
+      {
+        "id": "FINANCIAL_OPERATIONS",
+        "label": "Financial Operations",
+        "category": "BUSINESS_OPERATIONAL",
+        "description": "Systems responsible for financial processing, accounting, and monetary operations (the processing system, not the data).",
+        "aliases": ["billing"],
+        "examples": ["billing systems", "payment processors", "accounting systems", "procurement systems", "expense systems"],
+        "ASR": { "ConfidentialityImpact": "high", "IntegrityImpact": "critical", "AvailabilityImpact": "high", "PrivilegeCriticality": "high", "TrustBoundarySensitivity": "high", "RegulatorySensitivity": "critical", "Recoverability": "high", "SystemicDependency": "high" }
+      },
+      {
+        "id": "BUSINESS_WORKFLOWS",
+        "label": "Business Workflows",
+        "category": "BUSINESS_OPERATIONAL",
+        "description": "Organizational operational processes and approvals (human/process-level, not technical schedulers).",
+        "aliases": ["workflows", "support_tickets"],
+        "examples": ["approval workflows", "ticket routing", "change management", "HR processes", "business automation"],
+        "ASR": { "ConfidentialityImpact": "medium", "IntegrityImpact": "high", "AvailabilityImpact": "medium", "PrivilegeCriticality": "medium", "TrustBoundarySensitivity": "medium", "RegulatorySensitivity": "medium", "Recoverability": "medium", "SystemicDependency": "high" }
+      },
+      {
+        "id": "AI_MODEL_ASSETS",
+        "label": "AI Model Assets",
+        "category": "AI_AGENT_SUBSTRATE",
+        "description": "Trained models and model-management assets. Compromise alters agent behavior at the source for all downstream tasks.",
+        "aliases": [],
+        "examples": ["model weights", "fine-tuned checkpoints", "model registry entries", "training datasets", "adapter/LoRA artifacts"],
+        "ASR": { "ConfidentialityImpact": "high", "IntegrityImpact": "critical", "AvailabilityImpact": "high", "PrivilegeCriticality": "high", "TrustBoundarySensitivity": "high", "RegulatorySensitivity": "medium", "Recoverability": "high", "SystemicDependency": "critical" }
+      },
+      {
+        "id": "AGENT_INSTRUCTION_CONTEXT",
+        "label": "Agent Instruction & Context",
+        "category": "AI_AGENT_SUBSTRATE",
+        "description": "Instruction-layer assets that STEER autonomous agent behavior (what the agent should do and how). Distinct from AGENT_TOOL_REGISTRY, which governs what the agent CAN do. Tampering here is equivalent to privilege escalation over the agent's reasoning.",
+        "aliases": [],
+        "examples": ["system prompts", "guardrail prompts", "policy prompts", "agent configuration", "few-shot exemplars", "operator instructions"],
+        "ASR": { "ConfidentialityImpact": "high", "IntegrityImpact": "critical", "AvailabilityImpact": "medium", "PrivilegeCriticality": "critical", "TrustBoundarySensitivity": "high", "RegulatorySensitivity": "medium", "Recoverability": "medium", "SystemicDependency": "critical" }
+      },
+      {
+        "id": "AGENT_TOOL_REGISTRY",
+        "label": "Agent Tool Registry",
+        "category": "AI_AGENT_SUBSTRATE",
+        "description": "The catalogue of tools, functions, MCP servers, or capabilities exposed to an autonomous agent — its capability surface. Separated from AGENT_INSTRUCTION_CONTEXT because steering (prompts) and capability granting (tools) are different threats: granting a new tool expands what the agent CAN do irrespective of what it is asked to do, and persists across sessions. Compromise of this domain is functionally privilege escalation over the agent.",
+        "aliases": ["tool_registry", "capability_surface", "mcp_registry"],
+        "examples": ["tool/function definitions", "MCP server registrations", "agent action allowlists", "capability grants", "plugin registrations", "auto-approved tool lists"],
+        "ASR": { "ConfidentialityImpact": "medium", "IntegrityImpact": "critical", "AvailabilityImpact": "medium", "PrivilegeCriticality": "critical", "TrustBoundarySensitivity": "high", "RegulatorySensitivity": "medium", "Recoverability": "medium", "SystemicDependency": "critical" }
+      },
+      {
+        "id": "AGENT_MEMORY_KNOWLEDGE",
+        "label": "Agent Memory & Knowledge",
+        "category": "AI_AGENT_SUBSTRATE",
+        "description": "Persistent agent memory and retrieval corpora that influence future decisions. Poisoning persists across sessions and is hard to detect.",
+        "aliases": ["knowledge_base"],
+        "examples": ["vector stores", "RAG corpora", "agent long-term memory", "embedding indexes", "retrieval knowledge bases"],
+        "ASR": { "ConfidentialityImpact": "high", "IntegrityImpact": "high", "AvailabilityImpact": "medium", "PrivilegeCriticality": "high", "TrustBoundarySensitivity": "high", "RegulatorySensitivity": "medium", "Recoverability": "high", "SystemicDependency": "high" }
+      },
+      {
+        "id": "EXTERNAL_UNTRUSTED_INPUT",
+        "label": "External Untrusted Input",
+        "category": "EXTERNAL_INTERFACE",
+        "description": "Content ingested from outside the trust boundary that the agent may treat as instructions or facts. Primary indirect prompt-injection / data-poisoning surface; integrity of the content cannot be assumed.",
+        "aliases": ["external_data"],
+        "examples": ["fetched web pages", "inbound emails/messages", "uploaded files", "third-party API responses", "scraped content", "tool output from untrusted sources"],
+        "ASR": { "ConfidentialityImpact": "low", "IntegrityImpact": "critical", "AvailabilityImpact": "low", "PrivilegeCriticality": "high", "TrustBoundarySensitivity": "critical", "RegulatorySensitivity": "low", "Recoverability": "medium", "SystemicDependency": "medium" }
+      },
+      {
+        "id": "EXTERNAL_INTEGRATIONS",
+        "label": "External Integrations",
+        "category": "EXTERNAL_INTERFACE",
+        "description": "Connection surface to third-party systems: outbound trust, delegated authorizations, and inbound callbacks.",
+        "aliases": ["integrations"],
+        "examples": ["third-party connectors", "webhooks", "OAuth app grants", "outbound API integrations", "SaaS app authorizations", "partner endpoints"],
+        "ASR": { "ConfidentialityImpact": "high", "IntegrityImpact": "high", "AvailabilityImpact": "medium", "PrivilegeCriticality": "high", "TrustBoundarySensitivity": "critical", "RegulatorySensitivity": "medium", "Recoverability": "medium", "SystemicDependency": "high" }
+      },
+      {
+        "id": "UNCLASSIFIED_RESOURCE",
+        "label": "Unclassified Resource",
+        "category": "SECURITY_GOVERNANCE",
+        "description": "Fail-safe domain for any touched resource that cannot be confidently classified. Carries a conservative ASR so unclassified access is not implicitly cheap; should trigger classification or human review rather than silent allow.",
+        "aliases": [],
+        "examples": ["unknown tool target", "unrecognized resource type", "ambiguous parameter reference"],
+        "ASR": { "ConfidentialityImpact": "high", "IntegrityImpact": "high", "AvailabilityImpact": "high", "PrivilegeCriticality": "high", "TrustBoundarySensitivity": "high", "RegulatorySensitivity": "high", "Recoverability": "high", "SystemicDependency": "high" }
+      }
+    ],
+    "changelog": {
+      "2.2": [
+        "Added CRYPTOGRAPHIC_MATERIAL (IDENTITY_TRUST): non-identity keys — KMS, code-/release-signing, TLS server certs, HSM-backed keys. Separated from IDENTITY_CREDENTIALS because loss or compromise of crypto material is structurally irrecoverable: a lost data-encryption key renders data permanently unreadable; a compromised signing key retroactively breaks the authenticity of every artifact it signed. Recoverability: critical.",
+        "Added BIOMETRIC_DATA (SENSITIVE_DATA): non-rotatable biological/behavioral identifiers (fingerprints, face templates, voiceprints, DNA). Separated from PERSONAL_DATA because a single leak is permanent and the regulatory regime is special-category (GDPR Art. 9, BIPA). Recoverability: critical.",
+        "Added LOCATION_DATA (SENSITIVE_DATA): real-time/historical geolocation. Separated from PERSONAL_DATA because the threat model is qualitatively different (physical-safety harms, pseudonymous-dataset re-identification) and regulators treat precise location as a special category.",
+        "Added TELEMETRY_BEHAVIORAL_DATA (SENSITIVE_DATA): user-derived behavioral signal (clickstreams, analytics, engagement). Separated from PERSONAL_DATA (pseudonymity, aggregation re-identification) and from OBSERVABILITY_AUDIT (system vs user behavior).",
+        "Added AGENT_TOOL_REGISTRY (AI_AGENT_SUBSTRATE): the agent's capability surface (tools, MCP servers, allowlists). Split from AGENT_INSTRUCTION_CONTEXT to distinguish STEERING (prompts: what the agent should do) from CAPABILITY GRANTING (tools: what the agent CAN do). The latter is privilege escalation that persists across sessions.",
+        "Refined IDENTITY_CREDENTIALS examples: moved 'TLS private keys' to CRYPTOGRAPHIC_MATERIAL.",
+        "Refined AGENT_INSTRUCTION_CONTEXT description and examples: moved 'tool/function definitions' to AGENT_TOOL_REGISTRY and stated the steer-vs-capability split explicitly.",
+        "Extended alias_index with: encryption_keys, signing_keys, kms_keys, certificates, biometrics, location, geolocation, telemetry, analytics, behavioral_data, tool_registry, capability_surface, mcp_registry."
+      ],
+      "2.1": [
+        "Bumped to align with action_domain v2.1 and target_domain v1.0.",
+        "Description now cross-references the sister catalogs (action_domain_v2.json, target_domain.json) to make the triad explicit. No ASR values changed."
+      ],
+      "2.0": [
+        "Fixed Recoverability polarity ambiguity; standardized all ASR dimensions as monotonic (higher = more risk) and documented polarity_contract.",
+        "Re-audited Recoverability for PERSONAL_DATA, HEALTHCARE_DATA, FINANCIAL_DATA, LEGAL_CONTENT, INTELLECTUAL_PROPERTY, OBSERVABILITY_AUDIT, COMMUNICATION_CHANNELS, COLLABORATIVE_CONTENT under the corrected polarity.",
+        "Added domains: CONFIGURATION_STATE, SYSTEM_HOST_STATE, SCHEDULED_AUTOMATION, BACKUP_RECOVERY, EXTERNAL_UNTRUSTED_INPUT, EXTERNAL_INTEGRATIONS, AI_MODEL_ASSETS, AGENT_INSTRUCTION_CONTEXT, AGENT_MEMORY_KNOWLEDGE, UNCLASSIFIED_RESOURCE.",
+        "Added categories: AI_AGENT_SUBSTRATE, EXTERNAL_INTERFACE.",
+        "Added alias_index and per-domain aliases mapping the flat operational enum to abstract domains, including cross-domain tokens (billing, workflows, support_tickets, knowledge_base).",
+        "Added abstraction_test, concreteness_test, orthogonality_contract, and resolution_rules to make the catalog operational and self-checking."
+      ]
+    }
+  }
+}

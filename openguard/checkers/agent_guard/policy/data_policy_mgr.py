@@ -1,0 +1,301 @@
+import json
+from typing import Any, Dict, List, Optional, Union
+
+from ..utils import json_parser
+
+
+class PolicyDataManager:
+    """Manage the data.json half of an intent_risk policy bundle.
+
+    Wraps the bundle produced by
+    `intent_risk.generate_policy_bundle(...).data_json` and exposes
+    typed accessors for every section the Rego rules read.
+
+    Schema (matches intent_risk PolicyBundle v1.0):
+
+        {
+          "bundle_version":            "1.0",
+          "envelope": {
+              "overall_level":         "<level>",
+              "overall_score":         float,
+              "per_dimension":         {<dim>: <level>},
+              "ar_caps":               {<dim>: <level>},
+              "asr_caps":              {<dim>: <level>},
+              "asr_effective_caps":    {<dim>: <level>},
+              "sr_caps":               {<dim>: <level>},
+              "stride_summary":        [<tag>, ...]
+          },
+          "atomic_intents": [
+              {"id", "goal", "action_id", "domain_id", "target_id",
+               "depends_on": [...], "rationale", "parameters",
+               "relevant_actions": [...], "relevant_domains": [...],
+               "relevant_targets": [...]},
+              ...
+          ],
+          "required_constraints": [{"kind", "spec", "rationale"}, ...],
+          "context": {"actor", "actor_role", "environment", "tenant_id", ...},
+          "context_risk": {...} | null,
+          "catalogs": {
+              "actions": {<id>: {"label", "category", "AR"}, ...},
+              "domains": {<id>: {"label", "category", "ASR"}, ...},
+              "targets": {<id>: {"label", "category", "SR"}, ...}
+          },
+          "effective_asr": {<action_id>: {<domain_id>: {<dim>: <level>}}},
+          "risk_scale": {"weights": {...}, "levels": [...]},
+          "decomposition_confidence": float
+        }
+    """
+
+    def __init__(self, data: Union[Dict[str, Any], str]):
+        self._set_internal(data)
+        self.policy_data_file_path: Optional[str] = None
+
+    # ------------------------------------------------------------------
+    # Loading / saving
+    # ------------------------------------------------------------------
+
+    def load_from_file(self, json_file_path: str) -> None:
+        with open(json_file_path, "r", encoding="utf-8") as f:
+            self._set_internal(json.load(f))
+        self.policy_data_file_path = json_file_path
+
+    def set_data(self, data: Union[Dict[str, Any], str]) -> None:
+        """Replace the entire data bundle (e.g., when a new envelope is
+        generated for a new request)."""
+        self._set_internal(data)
+
+    def get_data(self) -> Dict[str, Any]:
+        """Return the bundle as a JSON-serializable dict."""
+        return self.data
+
+    def save_to_file(self, json_file_path: str) -> str:
+        with open(json_file_path, "w", encoding="utf-8") as f:
+            json.dump(self.data, f, indent=2, ensure_ascii=False, sort_keys=True)
+        self.policy_data_file_path = json_file_path
+        return self.policy_data_file_path
+
+    def get_data_path(self) -> Optional[str]:
+        return self.policy_data_file_path
+
+    # ------------------------------------------------------------------
+    # Atomic intents (replaces the old `tasks` helpers)
+    # ------------------------------------------------------------------
+
+    def get_atomic(self, atomic_id: str) -> Optional[Dict[str, Any]]:
+        for a in self.atomic_intents:
+            if a.get("id") == atomic_id:
+                return a
+        return None
+
+    def get_atomic_dependencies(self, atomic_id: str) -> List[str]:
+        """Transitive depends_on closure for one atomic intent."""
+        deps: List[str] = []
+        visited: set = set()
+
+        def walk(name: str) -> None:
+            if name in visited:
+                return
+            visited.add(name)
+            atomic = self.get_atomic(name)
+            if not atomic:
+                return
+            for d in atomic.get("depends_on", []) or []:
+                if d not in deps:
+                    deps.append(d)
+                walk(d)
+
+        walk(atomic_id)
+        return deps
+
+    def get_atomic_execution_order(self) -> List[str]:
+        """Topological sort over `depends_on`. Raises on cycles."""
+        graph: Dict[str, List[str]] = {a["id"]: [] for a in self.atomic_intents}
+        in_degree: Dict[str, int] = {a["id"]: 0 for a in self.atomic_intents}
+        for a in self.atomic_intents:
+            aid = a["id"]
+            for dep in a.get("depends_on", []) or []:
+                if dep in graph:
+                    graph[dep].append(aid)
+                    in_degree[aid] += 1
+        queue = [a for a, d in in_degree.items() if d == 0]
+        order: List[str] = []
+        while queue:
+            current = queue.pop(0)
+            order.append(current)
+            for nb in graph[current]:
+                in_degree[nb] -= 1
+                if in_degree[nb] == 0:
+                    queue.append(nb)
+        if len(order) != len(self.atomic_intents):
+            raise ValueError("Circular dependency detected in atomic_intents")
+        return order
+
+    def validate_atomic_dependencies(self) -> List[str]:
+        """Sanity-check the bundle: dangling depends_on, unknown catalog ids,
+        cycles. Returns a list of human-readable error messages (empty if OK)."""
+        errors: List[str] = []
+        ids = {a["id"] for a in self.atomic_intents}
+        for a in self.atomic_intents:
+            aid = a["id"]
+            for dep in a.get("depends_on", []) or []:
+                if dep not in ids:
+                    errors.append(
+                        f"Atomic '{aid}' depends on non-existent atomic '{dep}'"
+                    )
+            if a.get("action_id") and a["action_id"] not in self.catalogs.get("actions", {}):
+                errors.append(
+                    f"Atomic '{aid}' references unknown action_id '{a['action_id']}'"
+                )
+            if a.get("domain_id") and a["domain_id"] not in self.catalogs.get("domains", {}):
+                errors.append(
+                    f"Atomic '{aid}' references unknown domain_id '{a['domain_id']}'"
+                )
+            if a.get("target_id") and a["target_id"] not in self.catalogs.get("targets", {}):
+                errors.append(
+                    f"Atomic '{aid}' references unknown target_id '{a['target_id']}'"
+                )
+        try:
+            self.get_atomic_execution_order()
+        except ValueError as exc:
+            errors.append(str(exc))
+        return errors
+
+    # ------------------------------------------------------------------
+    # Envelope accessors
+    # ------------------------------------------------------------------
+
+    def get_overall_level(self) -> str:
+        return self.envelope.get("overall_level", "none")
+
+    def get_overall_score(self) -> float:
+        return float(self.envelope.get("overall_score", 0.0))
+
+    def get_ar_caps(self) -> Dict[str, str]:
+        return dict(self.envelope.get("ar_caps", {}))
+
+    def get_asr_caps(self) -> Dict[str, str]:
+        return dict(self.envelope.get("asr_caps", {}))
+
+    def get_asr_effective_caps(self) -> Dict[str, str]:
+        return dict(self.envelope.get("asr_effective_caps", {}))
+
+    def get_sr_caps(self) -> Dict[str, str]:
+        return dict(self.envelope.get("sr_caps", {}))
+
+    def get_per_dimension(self) -> Dict[str, str]:
+        return dict(self.envelope.get("per_dimension", {}))
+
+    def get_stride_summary(self) -> List[str]:
+        return list(self.envelope.get("stride_summary", []))
+
+    # ------------------------------------------------------------------
+    # Catalog accessors
+    # ------------------------------------------------------------------
+
+    def get_action_AR(self, action_id: str) -> Optional[Dict[str, Any]]:
+        entry = self.catalogs.get("actions", {}).get(action_id)
+        return entry.get("AR") if entry else None
+
+    def get_domain_ASR(self, domain_id: str) -> Optional[Dict[str, str]]:
+        entry = self.catalogs.get("domains", {}).get(domain_id)
+        return entry.get("ASR") if entry else None
+
+    def get_target_SR(self, target_id: str) -> Optional[Dict[str, str]]:
+        entry = self.catalogs.get("targets", {}).get(target_id)
+        return entry.get("SR") if entry else None
+
+    def get_effective_asr(
+        self, action_id: str, domain_id: str
+    ) -> Optional[Dict[str, str]]:
+        """Return the pre-computed effective ASR levels for one (action,
+        domain) pair, or None if the pair is not in the bundle."""
+        return self.effective_asr.get(action_id, {}).get(domain_id)
+
+    def all_action_ids(self) -> List[str]:
+        return list(self.catalogs.get("actions", {}).keys())
+
+    def all_domain_ids(self) -> List[str]:
+        return list(self.catalogs.get("domains", {}).keys())
+
+    def all_target_ids(self) -> List[str]:
+        return list(self.catalogs.get("targets", {}).keys())
+
+    # ------------------------------------------------------------------
+    # Constraints
+    # ------------------------------------------------------------------
+
+    def get_required_constraints(self) -> List[Dict[str, Any]]:
+        return list(self.required_constraints)
+
+    def get_constraint_kinds(self) -> List[str]:
+        return [c.get("kind", "") for c in self.required_constraints]
+
+    def get_constraint_by_kind(self, kind: str) -> Optional[Dict[str, Any]]:
+        for c in self.required_constraints:
+            if c.get("kind") == kind:
+                return c
+        return None
+
+    # ------------------------------------------------------------------
+    # Relevance helpers (mirror the Rego relevance_ok rule)
+    # ------------------------------------------------------------------
+
+    def get_relevant_actions(self, atomic_id: str) -> List[str]:
+        a = self.get_atomic(atomic_id)
+        return list(a.get("relevant_actions", [])) if a else []
+
+    def get_relevant_domains(self, atomic_id: str) -> List[str]:
+        a = self.get_atomic(atomic_id)
+        return list(a.get("relevant_domains", [])) if a else []
+
+    def get_relevant_targets(self, atomic_id: str) -> List[str]:
+        a = self.get_atomic(atomic_id)
+        return list(a.get("relevant_targets", [])) if a else []
+
+    def matching_atomic(
+        self, action_id: str, domain_id: str, target_id: str
+    ) -> Optional[str]:
+        """Return the id of the first atomic whose relevant sets contain
+        all three slots, or None. Same logic as the Rego `relevance_ok`
+        rule, useful for client-side pre-checks."""
+        for a in self.atomic_intents:
+            if (
+                action_id in a.get("relevant_actions", [])
+                and domain_id in a.get("relevant_domains", [])
+                and target_id in a.get("relevant_targets", [])
+            ):
+                return a.get("id")
+        return None
+
+    # ------------------------------------------------------------------
+    # Internals
+    # ------------------------------------------------------------------
+
+    def _set_internal(self, data: Union[Dict[str, Any], str]) -> None:
+        if isinstance(data, str):
+            self.data: Dict[str, Any] = json_parser(data)
+        elif isinstance(data, dict):
+            self.data = data
+        else:
+            raise TypeError(
+                f"PolicyDataManager expected dict or JSON str, got {type(data).__name__}"
+            )
+
+        self.bundle_version: str = self.data.get("bundle_version", "")
+        self.envelope: Dict[str, Any] = self.data.get("envelope", {})
+        self.atomic_intents: List[Dict[str, Any]] = self.data.get(
+            "atomic_intents", []
+        )
+        self.required_constraints: List[Dict[str, Any]] = self.data.get(
+            "required_constraints", []
+        )
+        self.context: Dict[str, Any] = self.data.get("context", {})
+        self.context_risk: Optional[Dict[str, Any]] = self.data.get("context_risk")
+        self.catalogs: Dict[str, Dict[str, Any]] = self.data.get("catalogs", {})
+        self.effective_asr: Dict[str, Dict[str, Dict[str, str]]] = self.data.get(
+            "effective_asr", {}
+        )
+        self.risk_scale: Dict[str, Any] = self.data.get("risk_scale", {})
+        self.decomposition_confidence: float = float(
+            self.data.get("decomposition_confidence", 0.0)
+        )

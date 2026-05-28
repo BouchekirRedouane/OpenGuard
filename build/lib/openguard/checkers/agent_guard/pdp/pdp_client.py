@@ -10,8 +10,8 @@ from typing import Any, Dict
 
 from ....utils.logging import OpenGuardLogger
 from ..utils import show_spinner
-from ..policy_engine.policy_engine import PolicyEngine
-from ..policy_engine.policy_engine_opa import OPAPolicyEngine
+from ..engine.policy_engine import PolicyEngine
+from ..engine.opa_engine import OPAPolicyEngine
 
 class PDPClient:
     def __init__(self, policy_engine: PolicyEngine) -> None:
