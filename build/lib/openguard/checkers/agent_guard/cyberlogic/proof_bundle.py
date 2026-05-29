@@ -5,10 +5,10 @@ import json
 import time
 from dataclasses import dataclass, field
 from typing import  Dict, List 
-from .models import ActionRequest, Delegation, Entity
+from .cyberlogic_models import ActionRequest, Delegation, Entity
 import hashlib
 from typing import List
-from .models import ActionRequest, Delegation, Entity
+from .cyberlogic_models import ActionRequest, Delegation, Entity
 from .principals import Principal
 
 

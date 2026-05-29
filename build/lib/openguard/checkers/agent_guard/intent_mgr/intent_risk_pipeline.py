@@ -10,7 +10,7 @@ from .context_risk import derive_context_risk
 from .decomposer import decompose
 from .dependencies import amplify
 from .envelope import build_envelope
-from .models import AssessmentResult, CompositeIntent, Context, RiskEnvelope
+from .models import CompositeIntent, Context, IntentRiskAssessmentResult, RiskEnvelope
 from .risk import score_all
 
 
@@ -76,13 +76,13 @@ class IntentRiskPipeline:
     def retriever(self) -> CatalogRetriever | None: 
         return self._retriever
 
-    def assess(self, request: str, context: Context, llm: BaseLLM ) -> AssessmentResult:
+    def assess(self, request: str, system_inst: str, context: Context, llm: BaseLLM ) -> IntentRiskAssessmentResult:
         composite = decompose(
-            request, context, catalogs=self._catalogs, retriever=self._retriever, llm=llm # type: ignore
+            request, system_inst, context, catalogs=self._catalogs, retriever=self._retriever, llm=llm # type: ignore
         )
         return self.assess_composite(composite)
 
-    def assess_composite(self, composite: CompositeIntent) -> AssessmentResult:
+    def assess_composite(self, composite: CompositeIntent) -> IntentRiskAssessmentResult:
         """Run scoring + amplification + envelope build on an already
         decomposed intent. Useful for tests and for cases where the
         decomposition is supplied externally.
@@ -131,7 +131,7 @@ class IntentRiskPipeline:
             cr.AuthorizationStatus,
             len(relevant_sets),
         )
-        return AssessmentResult(
+        return IntentRiskAssessmentResult(
             intent=composite,
             envelope=envelope,
             relevant_sets_by_atomic=relevant_sets,

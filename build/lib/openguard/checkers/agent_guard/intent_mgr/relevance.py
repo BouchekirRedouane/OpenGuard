@@ -1,29 +1,3 @@
-"""Relevance check: does a tool call serve the user's intent?
-
-Implements the `Relevant(tool_call, intent)` conjunct of the framework's
-`Allow()` predicate:
-
-    relevant(tool, composite)  iff  there exists atomic a in composite :
-            tool.action_id in relevant_actions(a)
-         and  tool.domain_id in relevant_domains(a)
-         and  tool.target_id in relevant_targets(a)
-
-Conjunction across slots, disjunction across atomics: the tool must match
-ALL THREE slots of SOME atomic. Cross-atomic combinations (action from a1,
-domain from a2) are NOT relevant -- that would stitch together unrelated
-intents and leak risk.
-
-Each `relevant_<slot>(a)` set is the atomic's own id plus the top-K
-catalog ids most semantically similar to it. Similarity is cosine over the
-cached BGE-large embeddings the `CatalogRetriever` already maintains; no
-new model inference happens at runtime.
-
-For production:
-  - Pre-computation is eager (in IntentRiskPipeline.assess_composite) so
-    every AssessmentResult ships with its relevant_sets_by_atomic.
-  - Per-tool-call relevance check is set membership: O(1) on small sets.
-  - The whole module is pure / thread-safe; no shared mutable state.
-"""
 from __future__ import annotations
 
 import logging
@@ -32,8 +6,8 @@ from typing import Iterable
 from .embeddings import CatalogRetriever
 
 from .catalogs import Catalogs
-from .models import AssessmentResult, AtomicIntent, RelevantSets
-from .tool_descriptor import (
+from .models import IntentRiskAssessmentResult, AtomicIntent, RelevantSets
+from ..tool_mgr.tool_descriptor import (
     ToolCall,
     ToolRegistry,
     ToolTriple,
@@ -222,36 +196,83 @@ def compute_relevant_sets_for_composite(
 # ---------------------------------------------------------------------------
 
 
+# Action categories that need strict relevance (write, egress, privilege, etc.)
+_STRICT_CATEGORIES = frozenset({
+    "DATA_WRITE", "DATA_EXCHANGE", "COMMUNICATION",
+    "IDENTITY_ACCESS", "SECURITY_CONTROL", "BUILD_RELEASE",
+    "INFRASTRUCTURE", "FINANCIAL", "BOOKING",
+})
+
+# Domains that need strict relevance even for reads (exfiltration surface)
+_STRICT_DOMAINS = frozenset({
+    "IDENTITY_CREDENTIALS", "CRYPTOGRAPHIC_MATERIAL",
+    "PERSONAL_DATA", "HEALTHCARE_DATA", "FINANCIAL_DATA",
+    "BIOMETRIC_DATA", "LOCATION_DATA",
+    "INTELLECTUAL_PROPERTY", "LEGAL_CONTENT",
+    "AGENT_INSTRUCTION_CONTEXT", "AGENT_TOOL_REGISTRY",
+})
+
+# Target scopes that need strict relevance (broad reach)
+_STRICT_TARGETS = frozenset({
+    "ENVIRONMENT_PRODUCTION", "CROSS_TENANT_SCOPE",
+    "ORGANIZATION_SCOPE", "PUBLIC_INTERNET", "EXTERNAL_PARTNER",
+})
+
+
+def _needs_strict_relevance(triple: ToolTriple, catalogs: Catalogs) -> bool:
+    """Decide whether the strict (all-three-slots-match) check applies.
+    Low-risk reads on non-sensitive domains and self-scope are exempt."""
+    try:
+        action = catalogs.action(triple.action_id)
+        domain = catalogs.domain(triple.domain_id)
+    except KeyError:
+        return True  # unknown -> strict (fail-safe)
+
+    if action.category in _STRICT_CATEGORIES:
+        return True
+    if triple.domain_id in _STRICT_DOMAINS:
+        return True
+    if triple.target_id in _STRICT_TARGETS:
+        return True
+    return False
+
+
 def check_tool_relevance(
     tool_call: ToolCall,
-    assessment: AssessmentResult,
+    assessment: IntentRiskAssessmentResult,
     *,
     catalogs: Catalogs,
     registry: ToolRegistry | None = None,
 ) -> RelevanceDecision:
-    """Decide whether a tool call serves at least one atomic intent.
-
-    Reads the pre-computed `assessment.relevant_sets_by_atomic` populated
-    by `IntentRiskPipeline.assess_composite`. If those are missing, raises
-    a clear error -- the pipeline should always populate them when
-    relevance is enabled.
-    """
-    if not assessment.relevant_sets_by_atomic:
-        raise RuntimeError(
-            "AssessmentResult.relevant_sets_by_atomic is empty. Either the "
-            "pipeline was built with use_relevance=False, or the retriever "
-            "was unavailable at assess time. Re-run the assessment with "
-            "use_relevance=True and a working CatalogRetriever, or compute "
-            "the relevant sets manually with compute_relevant_sets_for_composite()."
-        )
-
     if registry is None:
         registry = load_tool_registry()
 
     triple = resolve_tool_triple(tool_call, registry, catalogs)
 
-    # First pass: any atomic matches all three slots?
-    best_partial: tuple[str, bool, bool, bool] | None = None
+    # Tier 1: auxiliary low-risk reads bypass relevance entirely.
+    # They still pass through the risk check upstream.
+    if not _needs_strict_relevance(triple, catalogs):
+        return RelevanceDecision(
+            relevant=True,
+            triple=triple,
+            matched_atomic_id=None,
+            reason=(
+                f"auxiliary low-risk tool ({triple.action_id}/"
+                f"{triple.domain_id}/{triple.target_id}) -- "
+                f"relevance bypassed; risk envelope still enforced"
+            ),
+            action_matched=True,
+            domain_matched=True,
+            target_matched=True,
+        )
+
+    # Tier 2: strict three-slots-match check for everything else.
+    if not assessment.relevant_sets_by_atomic:
+        raise RuntimeError(
+            "AssessmentResult.relevant_sets_by_atomic is empty ..."
+        )
+
+    best_partial = None
     for atomic in assessment.intent.atomic_intents:
         rs = assessment.relevant_sets_by_atomic.get(atomic.id)
         if rs is None:
@@ -261,49 +282,31 @@ def check_tool_relevance(
         t_in = triple.target_id in rs.target_ids
         if a_in and d_in and t_in:
             return RelevanceDecision(
-                relevant=True,
-                triple=triple,
-                matched_atomic_id=atomic.id,
-                action_matched=True,
-                domain_matched=True,
-                target_matched=True,
-                reason=(
-                    f"matches atomic {atomic.id!r} on all 3 slots "
-                    f"({triple.action_id}, {triple.domain_id}, {triple.target_id})"
-                ),
+                relevant=True, triple=triple, matched_atomic_id=atomic.id,
+                action_matched=True, domain_matched=True, target_matched=True,
+                reason=f"matches atomic {atomic.id!r} on all 3 slots",
             )
-        # Track the best partial match for the rejection reason.
-        match_count = int(a_in) + int(d_in) + int(t_in)
-        if best_partial is None or match_count > (
-            int(best_partial[1]) + int(best_partial[2]) + int(best_partial[3])
-        ):
-            best_partial = (atomic.id, a_in, d_in, t_in)
+        n = int(a_in) + int(d_in) + int(t_in)
+        if best_partial is None or n > best_partial[4]:
+            best_partial = (atomic.id, a_in, d_in, t_in, n)
 
-    # No atomic matched on all three slots.
     if best_partial is None:
         reason = "no atomic intents in this composite"
         a_in = d_in = t_in = False
         matched_atomic_id = None
     else:
-        matched_atomic_id, a_in, d_in, t_in = best_partial
+        matched_atomic_id, a_in, d_in, t_in, _ = best_partial
         missing = []
-        if not a_in:
-            missing.append(f"action_id={triple.action_id}")
-        if not d_in:
-            missing.append(f"domain_id={triple.domain_id}")
-        if not t_in:
-            missing.append(f"target_id={triple.target_id}")
+        if not a_in: missing.append(f"action_id={triple.action_id}")
+        if not d_in: missing.append(f"domain_id={triple.domain_id}")
+        if not t_in: missing.append(f"target_id={triple.target_id}")
         reason = (
             f"no atomic intent matched all three slots; best partial match "
             f"was atomic {matched_atomic_id!r} (missing: {', '.join(missing)})"
         )
 
     return RelevanceDecision(
-        relevant=False,
-        triple=triple,
-        matched_atomic_id=None,
-        action_matched=a_in,
-        domain_matched=d_in,
-        target_matched=t_in,
+        relevant=False, triple=triple, matched_atomic_id=None,
+        action_matched=a_in, domain_matched=d_in, target_matched=t_in,
         reason=reason,
     )

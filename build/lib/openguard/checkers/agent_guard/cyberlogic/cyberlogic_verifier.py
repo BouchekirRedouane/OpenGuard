@@ -38,7 +38,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Set
 
 from ..cyberlogic import crypto
-from .models import AttestedRequest, Delegation, Entity 
+from .cyberlogic_models import AttestedRequest, Delegation, Entity 
 from ..engine.asp_engine import ClingoEngine
 
 

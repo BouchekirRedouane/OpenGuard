@@ -329,7 +329,7 @@ class RelevantSets(BaseModel):
         )
 
 
-class AssessmentResult(BaseModel):
+class IntentRiskAssessmentResult(BaseModel):
     """The pipeline's full output: decomposed intent + risk envelope.
 
     `relevant_sets_by_atomic` is populated when the pipeline is built with

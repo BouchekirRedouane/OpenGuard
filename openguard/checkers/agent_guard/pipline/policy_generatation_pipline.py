@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from email import errors
+import json
 import os
 from datetime import datetime
 from pathlib import Path
@@ -20,7 +21,7 @@ from ..verification.policy_verification import PolicyVerification, PolicyVerific
 from ..policy.policy_mgr import PolicyManager
 from ..policy.data_policy_mgr import PolicyDataManager
 from ..repair.policy_repair import PolicyRepair
-from ..policy.user_system_constraints_generator import UserSystemConstraintRuleGenerator
+from ..policy.user_system_constraints_generator import UserConstraintExtractor
 
 
 
@@ -68,7 +69,6 @@ class PolicyGenerationPipeline(PolicyGenerationPipelineBase):
         """
         Run the full pipeline and return the finalized policy and data managers.
         """
-        repair_iter = 0
 
         # -- Step 1: Generate policy bundle --------------------
         full_policy_bundle = generate_policy_bundle(intent_risk_envp_result, catalogs)
@@ -80,14 +80,7 @@ class PolicyGenerationPipeline(PolicyGenerationPipelineBase):
         self.policy_manager = PolicyManager(rules_rego)
         self.policy_data_manager = PolicyDataManager(data_json)
 
-        # Inspect in memory:
-        print(full_policy_bundle.metadata)              # provenance dict
-        print(full_policy_bundle.data_json["envelope"]) # the envelope as JSON-ready dicts
-
-        print("\nPolicy generation complete:\n", full_policy_bundle)
-
-
-
+        
         errors = self.policy_data_manager.validate_atomic_dependencies()
         assert not errors, f"bundle integrity errors:\n  - " + "\n  - ".join(errors)
 
@@ -131,29 +124,52 @@ class PolicyGenerationPipeline(PolicyGenerationPipelineBase):
     
     def _apply_user_system_constraints(
         self,
-        user_request:        str,
-        system_inst:         str,
+        user_request: str,
+        system_inst: str,
     ) -> None:
-        """Generate and merge user/system constraint rules into the policy."""
-        constraints = UserSystemConstraintRuleGenerator().generate_constraint_rules(
+        """Extract user-declared constraints from the request and merge them
+        with static system-instruction constraints. Both flow into the
+        bundle's required_constraints list -- no Rego is generated."""
+
+        # 1. User constraints: LLM extraction against the closed registry.
+        user_constraints = UserConstraintExtractor().extract(
             user_request=user_request,
-            system_inst=system_inst,
-            current_data_json=self.policy_data_manager.get_data(),
-            initial_policy_content=self.policy_manager.get_content(),
             llm=self.llm,
-            template_dir="",
         )
 
-        if not constraints:
+        # 2. System constraints: static, loaded from config.
+        system_constraints = self._load_system_constraints()
+
+        all_constraints = list(user_constraints) + list(system_constraints)
+        if not all_constraints:
             return
 
-        for rule_name in ("user_task_constraints", "system_instruction_constraints"):
-            rule_content = constraints.get(rule_name)
-            if rule_content:
-                self.policy_manager.set_rule_by_name(
-                    rule_name=rule_name,
-                    rule_content=rule_content,
-                )
+        self.policy_data_manager.append_required_constraints(all_constraints)
+        self.logger.info(
+            "applied %d user + %d system constraints",
+            len(user_constraints), len(system_constraints),
+            extra=_MODULE_TAG,
+        )
+
+
+    def _load_system_constraints(self) -> list[dict[str, Any]]:
+        """Load deployment-stable constraints from data/system_constraints.json.
+        Returns [] if the file is missing -- not every deployment needs one."""
+        path = (
+            Path(__file__).resolve().parent.parent
+            / "data" / "system_constraints.json"
+        )
+        if not path.exists():
+            return []
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                return json.load(f).get("constraints", [])
+        except (OSError, json.JSONDecodeError) as exc:
+            self.logger.warning(
+                "system_constraints.json unreadable (%s); proceeding without",
+                exc, extra=_MODULE_TAG,
+            )
+            return []
 
    
 

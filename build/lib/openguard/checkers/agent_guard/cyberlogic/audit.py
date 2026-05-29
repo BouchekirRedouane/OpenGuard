@@ -25,7 +25,7 @@ from typing import Any, Dict, List, Optional
 
 from ....utils.logging import OpenGuardLogger
 
-from .models import AuditEntry, OutcomeType
+from .cyberlogic_models import AuditEntry, OutcomeType
 
 logger = OpenGuardLogger.get_logger()
 _MODULE_TAG = {"module_tag": "AGENTGUARD-Audit"}

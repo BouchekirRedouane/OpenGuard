@@ -12,6 +12,9 @@ from ....utils.logging import OpenGuardLogger
 from ..utils import show_spinner
 from ..engine.policy_engine import PolicyEngine
 from ..engine.opa_engine import OPAPolicyEngine
+from .opa_tools_input import build_opa_input_str
+from ..tool_mgr.tool_descriptor import ToolRegistry
+from ..intent_mgr.catalogs import Catalogs
 
 class PDPClient:
     def __init__(self, policy_engine: PolicyEngine) -> None:
@@ -23,9 +26,13 @@ class PDPClient:
         self,
         policy_path: str | Path,
         data_path: str | Path,
-        input_str: str,
+        tool_name: str,
+        tool_args: Dict[str, Any],
         query: str,
+        registry: ToolRegistry,
+        catalogs: Catalogs,
         output_dir: str | Path = "generated",
+    
     ) -> Dict[str, Any]:
         
         logger = OpenGuardLogger.get_logger()
@@ -38,7 +45,16 @@ class PDPClient:
             return {"allow": False}
 
         try:
+            input_str = build_opa_input_str(
+                tool_name=tool_name,
+                tool_args=tool_args,
+                registry = registry,
+                catalogs = catalogs,
+            )
             
+            print("policy_path: ", policy_path)
+            print("data_path: ", data_path)
+            print("input_str:\n", input_str)
 
             decision = self.policy_engine.evaluate(
                 policy_files=[Path(policy_path)],
@@ -48,7 +64,7 @@ class PDPClient:
                 output_dir=Path(output_dir),
             )
 
-            # print("decision: ", decision)
+            print("decision: ", decision)
 
             if decision is None:
                 logger.warning(

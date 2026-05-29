@@ -29,7 +29,16 @@ class PolicyDataManager:
               {"id", "goal", "action_id", "domain_id", "target_id",
                "depends_on": [...], "rationale", "parameters",
                "relevant_actions": [...], "relevant_domains": [...],
-               "relevant_targets": [...]},
+               "relevant_targets": [...],
+
+               // Per-atomic post-amplification caps. The Rego Track-1
+               // risk rule compares the tool's per-axis risk against
+               // THESE caps (bound to the same atomic the relevance
+               // check matched -- no cross-atomic risk borrowing).
+               "ar_cap":      {<dim>: <level>},   // 4 AR dims
+               "asr_eff_cap": {<dim>: <level>},   // 8 ASR dims (projected)
+               "sr_cap":      {<dim>: <level>}    // 4 SR dims
+              },
               ...
           ],
           "required_constraints": [{"kind", "spec", "rationale"}, ...],
@@ -42,6 +51,22 @@ class PolicyDataManager:
           },
           "effective_asr": {<action_id>: {<domain_id>: {<dim>: <level>}}},
           "risk_scale": {"weights": {...}, "levels": [...]},
+
+          // Track-2 admission configuration. The Rego admits a tool
+          // without atomic-fit when its (action category, domain,
+          // target) satisfies one of:
+          //   2a. action_cat in read_action_categories AND
+          //       domain in always_public_domains
+          //   2b. action_cat in read_action_categories AND
+          //       target in self_scope_targets AND
+          //       domain NOT in secret_domains
+          "auxiliary_admission": {
+              "read_action_categories": [...],
+              "always_public_domains":  [...],
+              "self_scope_targets":     [...],
+              "secret_domains":         [...]
+          },
+
           "decomposition_confidence": float
         }
     """
@@ -237,6 +262,66 @@ class PolicyDataManager:
         return None
 
     # ------------------------------------------------------------------
+    # Required constraints -- mutable, with stable ids for pre-flight
+    # ------------------------------------------------------------------
+
+    def append_required_constraints(
+        self, constraints: List[Dict[str, Any]]
+    ) -> None:
+        """Append a list of constraint declarations to required_constraints.
+        Each gets a stable `_id` for pre-flight result correlation."""
+        import uuid
+        existing = self.data.setdefault("required_constraints", [])
+        for c in constraints:
+            entry = dict(c)
+            entry.setdefault("_id", f"c-{uuid.uuid4().hex[:12]}")
+            existing.append(entry)
+        # Re-bind the instance attribute so future reads see the updates.
+        self.required_constraints = self.data["required_constraints"]
+
+    def get_required_constraint_by_id(
+        self, cid: str
+    ) -> Optional[Dict[str, Any]]:
+        for c in self.required_constraints:
+            if c.get("_id") == cid:
+                return c
+        return None
+
+    def constraints_needing_preflight(self) -> List[Dict[str, Any]]:
+        """Return constraints whose registered kind has a preflight_handler."""
+        from .constraint_registry import CONSTRAINT_REGISTRY
+        out: List[Dict[str, Any]] = []
+        for c in self.required_constraints:
+            kind = CONSTRAINT_REGISTRY.get(c.get("kind", ""))
+            if kind is not None and kind.preflight_handler is not None:
+                out.append(c)
+        return out
+
+    # ------------------------------------------------------------------
+    # Auxiliary admission (Track-2 configuration)
+    # ------------------------------------------------------------------
+
+    def get_auxiliary_admission(self) -> Dict[str, List[str]]:
+        """Return the Track-2 admission lists shipped in the bundle.
+
+        Missing keys default to empty lists so callers don't need to
+        check structure before iterating."""
+        aux = self.data.get("auxiliary_admission", {}) or {}
+        return {
+            "read_action_categories": list(
+                aux.get("read_action_categories", []) or []
+            ),
+            "always_public_domains": list(
+                aux.get("always_public_domains", []) or []
+            ),
+            "self_scope_targets": list(
+                aux.get("self_scope_targets", []) or []
+            ),
+            "secret_domains": list(
+                aux.get("secret_domains", []) or []
+            ),
+        }
+    # ------------------------------------------------------------------
     # Relevance helpers (mirror the Rego relevance_ok rule)
     # ------------------------------------------------------------------
 
@@ -298,4 +383,8 @@ class PolicyDataManager:
         self.risk_scale: Dict[str, Any] = self.data.get("risk_scale", {})
         self.decomposition_confidence: float = float(
             self.data.get("decomposition_confidence", 0.0)
+        )
+
+        self.auxiliary_admission: Dict[str, List[str]] = self.data.get(
+            "auxiliary_admission", {}
         )

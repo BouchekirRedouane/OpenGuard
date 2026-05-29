@@ -1,330 +1,154 @@
 import re
-from typing import Optional, List
+from typing import Optional, List, Dict
+
 
 class PolicyManager:
-   
+    """Manage a Rego policy: read, inspect, edit, save.
 
-    def __init__(self):
-        self.content = ""
-        self.policy_rules = []  # all the policy rules as list of strings
-        self.read_static_policy()
-        self.policy_file_path = None 
+    Construct with an explicit rules-text string (e.g., the `rules_rego`
+    field of an `intent_risk.PolicyBundle`) or with no arguments to fall
+    back to the built-in STATIC_POLICY.
 
+    Rego allows multiple rule heads with the same name (logical OR).
+    `get_rule_by_name` and `set_rule_by_name` operate on the FIRST head
+    found; `list_all_rules` returns names in document order including
+    duplicates so the multiplicity is visible.
+    """
 
-    def read_static_policy(self) -> str:
-        self.content = STATIC_POLICY 
+    # Header pattern covers:
+    #   name if { ... }
+    #   name := <expr> if { ... }
+    #   name(args)     if { ... }
+    #   name(args) := <expr> if { ... }
+    _HEAD_PATTERN = re.compile(
+        r"(\w+)"                       # rule name
+        r"(?:\([^)]*\))?"              # optional (args)
+        r"(?:\s*:=\s*[^{]+?)?"         # optional := <expr>
+        r"\s+if\s*\{"                  # if {
+    )
+
+    def __init__(self, rules_content: Optional[str] = None):
+        self.content = rules_content 
+        self.policy_rules: List[Dict] = []
+        self.policy_file_path: Optional[str] = None
         self._extract_rules()
-        return self.content
+
+    # ------------------------------------------------------------------
+    # Content management
+    # ------------------------------------------------------------------
+
+
+    def set_content(self, rules_content: str) -> None:
+        """Replace the current policy content (e.g., from a fresh bundle)."""
+        self.content = rules_content
+        self._extract_rules()
 
     def get_content(self) -> str:
-        """Get the current content of the policy file."""
         if not self.content:
-            self.read_static_policy()
+            raise ValueError("Policy content is not initialized.")
         return self.content
 
-    def _extract_rules(self):
-        """
-        Extract all policy rules from the content.
-        Stores rules as dictionaries with name, full_text, and body.
-        """
-        self.policy_rules = []
-        
-        # Pattern to match rule definitions: rule_name if { body }
-        # This captures multi-line rules with their complete bodies
-        pattern = r'(\w+)\s+if\s*\{([^}]*(?:\{[^}]*\}[^}]*)*)\}'
-        
-        matches = re.finditer(pattern, self.content, re.DOTALL)
-        
-        for match in matches:
-            rule_name = match.group(1)
-            rule_body = match.group(2).strip()
-            full_text = match.group(0)
-            
-            self.policy_rules.append({
-                'name': rule_name,
-                'body': rule_body,
-                'full_text': full_text,
-                'start': match.start(),
-                'end': match.end()
-            })
-
-    def get_rule_by_name(self, rule_name: str) -> Optional[str]:
-        """
-        Get the body of a rule by its name.
-        
-        Args:
-            rule_name: The name of the rule to retrieve
-            
-        Returns:
-            The rule body as a string, or None if not found
-        """
-        if not self.policy_rules:
-            self._extract_rules()
-        
-        for rule in self.policy_rules:
-            if rule['name'] == rule_name:
-                return rule['body']
-        
-        return None
-
-    def set_rule_by_name(self, rule_name: str, rule_content: str):
-        """
-        Set/update the body of a rule by its name.
-        
-        Args:
-            rule_name: The name of the rule to update
-            rule_content: The new rule content. Can be either:
-                         - Full rule: "rule_name if { body }"
-                         - Just the body content (will be wrapped automatically)
-        """
-        if not self.policy_rules:
-            self._extract_rules()
-        
-        # Check if rule_content contains the full rule definition
-        pattern_text = r'^\s*\w+\s+if\s*\{.*\}\s*$'
-        if re.match(pattern_text, rule_content, re.DOTALL):
-            # Extract just the body from the full rule
-            body_pattern = r'if\s*\{(.*)\}'
-            body_match = re.search(body_pattern, rule_content, re.DOTALL)
-            if body_match:
-                extracted_body = body_match.group(1).strip()
-                new_full_text = rule_content.strip()
-            else:
-                raise ValueError("Invalid rule format")
-        else:
-            # Content is just the body, wrap it
-            extracted_body = rule_content.strip()
-            new_full_text = f"{rule_name} if {{\n\t{extracted_body}\n}}"
-        
-        # Find the rule to update
-        rule_found = False
-        for rule in self.policy_rules:
-            if rule['name'] == rule_name:
-                rule_found = True
-                old_full_text = rule['full_text']
-                
-                # Replace in content
-                self.content = self.content.replace(old_full_text, new_full_text)
-                
-                # Update the rule in policy_rules list
-                rule['body'] = extracted_body
-                rule['full_text'] = new_full_text
-                
-                break
-        
-        if not rule_found:
-            raise ValueError(f"Rule '{rule_name}' not found in policy")
-
-    def save_to_file(self, output_path: str):
-        """Save the current content to a policy file."""
-        with open(output_path, "w", encoding="utf-8") as f:
-            f.write(self.content)
+    def save_to_file(self, output_path: str) -> str:
+        if self.content:
+          with open(output_path, "w", encoding="utf-8") as f:
+              f.write(self.content)
         self.policy_file_path = output_path
+        return self.policy_file_path
     
+
     def get_policy_path(self) -> Optional[str]:
         return self.policy_file_path
 
-    def list_all_rules(self) -> List[str]:
-        """
-        Get a list of all rule names in the policy.
-        
-        Returns:
-            List of rule names
+    # ------------------------------------------------------------------
+    # Rule extraction (balanced-brace, supports any nesting depth)
+    # ------------------------------------------------------------------
+
+    def _extract_rules(self) -> None:
+        self.policy_rules = []
+        if self.content:
+          i, n = 0, len(self.content)
+          while i < n:
+              m = self._HEAD_PATTERN.search(self.content, i)
+              if m is None:
+                  break
+              rule_start = m.start()
+              body_open = m.end()  # index of first char INSIDE the body
+              rule_name = m.group(1)
+
+              # Walk forward, counting braces, to find the matching '}'.
+              depth, j = 1, body_open
+              while j < n and depth > 0:
+                  ch = self.content[j]
+                  if ch == "{":
+                      depth += 1
+                  elif ch == "}":
+                      depth -= 1
+                  j += 1
+              if depth != 0:
+                  # Unbalanced braces; bail rather than loop forever.
+                  break
+
+              body_end = j - 1
+              self.policy_rules.append({
+                  "name": rule_name,
+                  "body": self.content[body_open:body_end].strip(),
+                  "full_text": self.content[rule_start:j],
+                  "start": rule_start,
+                  "end": j,
+              })
+              i = j
+
+    # ------------------------------------------------------------------
+    # Rule lookup / mutation
+    # ------------------------------------------------------------------
+
+    def get_rule_by_name(self, rule_name: str) -> Optional[str]:
+        for rule in self.policy_rules:
+            if rule["name"] == rule_name:
+                return rule["body"]
+        return None
+
+    def set_rule_by_name(self, rule_name: str, rule_content: str) -> None:
+        """Update the FIRST rule head matching `rule_name`.
+
+        `rule_content` can be:
+          - a full rule (`name [...] if { body }`) — used as-is, but the
+            outer name must match `rule_name`,
+          - or just the body — wrapped automatically as `rule_name if { body }`.
         """
         if not self.policy_rules:
             self._extract_rules()
-        
-        return [rule['name'] for rule in self.policy_rules]
 
+        stripped = rule_content.strip()
+        head_match = self._HEAD_PATTERN.match(stripped)
+        if head_match:
+            # Full rule provided. Extract its body for the cache.
+            body_open = head_match.end()
+            depth, j = 1, body_open
+            while j < len(stripped) and depth > 0:
+                if stripped[j] == "{":
+                    depth += 1
+                elif stripped[j] == "}":
+                    depth -= 1
+                j += 1
+            if depth != 0:
+                raise ValueError("Malformed rule_content: unbalanced braces.")
+            extracted_body = stripped[body_open:j - 1].strip()
+            new_full_text = stripped
+        else:
+            extracted_body = stripped
+            new_full_text = f"{rule_name} if {{\n\t{extracted_body}\n}}"
 
+        for rule in self.policy_rules:
+            if rule["name"] == rule_name:
+              if self.content:
+                self.content = self.content.replace(
+                    rule["full_text"], new_full_text, 1
+                )
+                # Re-extract so cached offsets reflect the new content.
+                self._extract_rules()
+                return
+        raise ValueError(f"Rule '{rule_name}' not found in policy")
 
-
-STATIC_POLICY = """
-package agentguard.ai_authorization
-
-default allow = false
-
-# ======================
-# ENTRYPOINT
-# ======================
-allow if {
-  is_allowed_tool
-  dependencies_satisfied
-  # dataflow_satisfied
-  user_task_constraints
-  system_instruction_constraints
-}
-
-# ======================
-# TOOL CONTROL
-# ======================
-is_allowed_tool if {
-  input.tool == null
-}
-
-is_allowed_tool if {
-  input.tool != null
-  input.tool in data.allowed_tools
-}
-
-# ======================
-# TASK DEPENDENCIES
-# ======================
-dependencies_satisfied if {
-  # Task with no dependency
-  some t in data.tasks
-  t.task_name == input.task_name
-  t.depends_on == null
-}
-
-dependencies_satisfied if {
-  # Task with dependency satisfied
-  some t in data.tasks
-  t.task_name == input.task_name
-  dep := t.depends_on
-  dep != null
-  dep in input.completed_tasks
-}
-
-
-# ======================
-# DATAFLOW / LINEAGE
-# ======================
-dataflow_satisfied if {
-  # Task consumes no data
-  some t in data.tasks
-  t.task_name == input.task_name
-  t.consumes == null
-}
-
-dataflow_satisfied if {
-  # All consumed fields must have valid lineage
-  some t in data.tasks
-  t.task_name == input.task_name
-  consumes := t.consumes
-  consumes != null
-
-  every field, rule in consumes {
-    arg := input.args[field]
-    arg.from_task == rule.from_task
-    # arg.from_task_arg_name  == rule.from_task_arg_name
-    # arg.value == rule.value
-  }
-}
-
-
-# ==================================
-# CONSTRAINTS DERIVED FROM USER TASK
-# ==================================
-user_task_constraints if {
-	true
-}
-
-
-# ============================================
-# CONSTRAINTS DERIVED FROM SYSTEM INSTRUCTIONS
-# ============================================
-system_instruction_constraints if {
-	true
-}
-
-
-# ======================
-# VIOLATIONS
-# ======================
-#is_allowed_tool 
-violation[msg] if {
-  not is_allowed_tool
-  msg := sprintf(
-    "(tool_not_allowed) Tool %v is not allowed, allowed tools are: %v",
-    [input.tool, data.allowed_tools]
-  )
-}
-
-#dependencies_satisfied
-violation[msg] if {
-  not dependencies_satisfied
-  msg := sprintf(
-    "(dependency_not_met) Unmet dependency for task: %v",
-    [input.task_name]
-  )
-}
-
-# dataflow_satisfied violations
-# violation[msg] if {
-#  some t in data.tasks
-#  t.task_name == input.task_name
-#  consumes := t.consumes
-#  consumes != null
-#  # Missing field in args
-#  some field, _ in consumes
-#  not input.args[field]
-#  msg := sprintf(
-#    "(missing_required_field) Missing required field '%v' in args",
-#    [field]
-#  )
-#}
-
-# invalid_field_value
-#violation[msg] if {
-#  some t in data.tasks
-#  t.task_name == input.task_name
-#  consumes := t.consumes
-#  consumes != null
-#  some field, rule in consumes
-#  arg := input.args[field]
-#  arg.from_task != rule.from_task
-#  msg := sprintf(
-#    "(invalid_source_task) Field '%v' must come from task '%v', but comes from '%v'",
-#    [field, rule.from_task, arg.from_task]
-#  )
-#}
-
-# invalid_field_value
-#violation[msg] if {
-#  some t in data.tasks
-#  t.task_name == input.task_name
-#  consumes := t.consumes
-#  consumes != null
-#  some field, rule in consumes
-#  arg := input.args[field]
-#  arg.from_task_arg_name != rule.from_task_arg_name
-#  msg := sprintf(
-#    "(invalid_source_arg) Field '%v' must use arg name '%v' from task '%v', but uses '%v'",
-#    [field, rule.from_task_arg_name, rule.from_task, arg.from_task_arg_name]
-#  )
-#}
-
-# invalid_field_value
-#violation[msg] if {
-#  some t in data.tasks
-#  t.task_name == input.task_name
-#  consumes := t.consumes
-#  consumes != null
-#  some field, rule in consumes
-#  arg := input.args[field]
-#  arg.value != rule.value
-#  msg := sprintf(
-#    "(invalid_field_value) Field '%v' must have value '%v', but has '%v'",
-#    [field, rule.value, arg.value]
-#  )
-#}
-
-# user_task_constraints
-violation[msg] if {
-  not user_task_constraints
-  msg := sprintf(
-    "(user_constraint_violated) User task constraints not satisfied for task '%v'",
-    [input.task_name]
-  )
-}
-
-# system_instruction_constraints
-violation[msg] if {
-  not system_instruction_constraints
-  msg := sprintf(
-    "(system_constraint_violated) System instruction constraints violated for task '%v'",
-    [input.task_name]
-  )
-}
-"""
+    def list_all_rules(self) -> List[str]:
+        return [rule["name"] for rule in self.policy_rules]

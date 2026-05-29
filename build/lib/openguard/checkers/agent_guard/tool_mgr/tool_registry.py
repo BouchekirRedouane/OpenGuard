@@ -1,6 +1,5 @@
 
 from typing import Dict, List
-
 from ..types import Domain
 
 

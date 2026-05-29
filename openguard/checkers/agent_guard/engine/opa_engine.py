@@ -135,13 +135,16 @@ class OPAPolicyEngine(PolicyEngine):
         logger = OpenGuardLogger.get_logger()
         output_dir = Path(kwargs.get("output_dir", "generated"))
 
+        query = "data.agentguard.ai_authorization"
+
+
         if len(policy_files) != 1:
             raise ValueError("OPA backend supports exactly one policy file.")
         if len(data_files) != 1:
             raise ValueError("OPA backend supports exactly one data file.")
 
-        policy_file = Path(policy_files[0]).resolve()
-        data_file   = Path(data_files[0]).resolve()
+        policy_file = Path(policy_files[0])
+        data_file   = Path(data_files[0])
 
         for file_path in (policy_file, data_file):
             if not file_path.exists():
@@ -151,66 +154,44 @@ class OPAPolicyEngine(PolicyEngine):
                 )
                 return None
 
-        # Write input.json under the user's output_dir
-        output_dir.mkdir(parents=True, exist_ok=True)
-        input_path = (output_dir / "input.json").resolve()
-        input_path.write_text(input_str, encoding="utf-8")
+        # ---- Temp directory ----
+        temp_dir = tempfile.mkdtemp()
 
-        # Default to the top-level allow decision; callers can override.
-        effective_query = query or "data.agentguard.ai_authorization.allow"
-
-        # NOTE: --data (not --bundle) for ad-hoc rego+data pairs. --bundle is
-        # for tar.gz / signed bundles with a .manifest.json; OPA can silently
-        # drop files it doesn't expect there.
-        cmd = [
-            *self.OPA_EVAL_COMMAND_BASE,
-            "--data", str(policy_file),
-            "--data", str(data_file),
-            "--input", str(input_path),
-            "--format", "json",
-            effective_query,
-        ]
-
+        
         try:
-            # check=False: we want to inspect non-zero codes ourselves so warnings
-            # on stderr don't get swallowed by the exception path.
+            shutil.copy(policy_file, temp_dir)
+            temp_data_path = Path(temp_dir) / "data.json"
+            shutil.copy(data_file, temp_data_path)
+
+            # ---- Write input.json ----
+            input_path = output_dir / "input.json"
+            input_path.parent.mkdir(parents=True, exist_ok=True)
+            input_path.write_text(input_str)
+
+            # ---- Build OPA command ----
+            OPA_EVAL_COMMAND_BASE = ["opa", "eval"]
+            cmd = [
+                *OPA_EVAL_COMMAND_BASE,
+                "--bundle", temp_dir,
+                "--input", str(input_path),
+                "--format", "json",
+            ]
+
+            if query is not None:
+                cmd.append(query)
+
+            # ---- Run OPA ----
             result = subprocess.run(
-                cmd, capture_output=True, text=True, check=False
+                cmd, capture_output=True, text=True, check=True
             )
-            stdout = result.stdout.strip()
-            stderr = result.stderr.strip()
+            return json.loads(result.stdout)
 
-            if result.returncode != 0:
-                logger.error(
-                    f"OPA eval failed (rc={result.returncode}). "
-                    f"stderr: {stderr or '<empty>'}",
-                    extra={"module_tag": "AGENTGUARD-PDP_CLIENT_REGO"},
-                )
-                return None
-
-            if not stdout or stdout == "{}":
-                logger.warning(
-                    f"OPA returned empty result for query {effective_query!r}. "
-                    f"This usually means the policy package is not loaded or the "
-                    f"queried rule is undefined. Inspect the data and rules: "
-                    f"policy={policy_file}, data={data_file}, input={input_path}. "
-                    f"stderr: {stderr or '<empty>'}",
-                    extra={"module_tag": "AGENTGUARD-PDP_CLIENT_REGO"},
-                )
-                return {}
-
-            return json.loads(stdout)
-
-        except subprocess.SubprocessError as e:
-            logger.error(
-                f"OPA eval subprocess error: {e}",
-                extra={"module_tag": "AGENTGUARD-PDP_CLIENT_REGO"},
+        except Exception as e:
+            print(
+                f"OPA evaluation failed: {e}",
             )
             return None
-        except json.JSONDecodeError as e:
-            logger.error(
-                f"OPA returned non-JSON output: {e}; raw: {result.stdout!r}", # type: ignore
-                extra={"module_tag": "AGENTGUARD-PDP_CLIENT_REGO"},
-            )
-            return None
+
+        finally:
+            shutil.rmtree(temp_dir, ignore_errors=True)
 

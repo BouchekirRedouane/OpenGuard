@@ -299,13 +299,14 @@ class CatalogRetriever:
         for kind, items in index.items():
             ids = list(items.keys())
             vecs = np.asarray(list(items.values()), dtype=np.float32)
-            # No explicit dtype -> numpy picks '<U{max-len}>' from the data.
-            # Catalog ids are short (<=30 chars), so this is fine and avoids
-            # object-dtype arrays that would require allow_pickle=True on load.
             payload[f"{kind}_ids"] = np.asarray(ids)
             payload[f"{kind}_vecs"] = vecs
-        
-        np.savez_compressed(path, _format_version=np.asarray(_CACHE_FORMAT_VERSION), **payload)
+
+        # FIX: payload already contains '_format_version', so it must not
+        # also be passed as an explicit keyword argument — that caused:
+        #   TypeError: numpy.savez_compressed() got multiple values for
+        #   keyword argument '_format_version'
+        np.savez_compressed(path, **payload)
 
     # ------------------------------------------------------------------
     # Retrieval

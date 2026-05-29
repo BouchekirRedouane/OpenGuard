@@ -1,6 +1,6 @@
 
 from typing import List
-from ..cyberlogic.models import ActionRequest, Delegation, Entity
+from ..cyberlogic.cyberlogic_models import ActionRequest, Delegation, Entity
 from dataclasses import dataclass 
 
 @dataclass

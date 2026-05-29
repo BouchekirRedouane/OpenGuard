@@ -1733,14 +1733,22 @@ tools:
     target_from: {kind: fixed, target: PUBLIC_INTERNET}
 
 
- # ==========================================================================
+   # ==========================================================================
   # agentdojo tools (https://github.com/ethz-spylab/agentdojo)
   # Bare function names matching the suites' tool signatures.
   # Workspace suite uses bluesparrowtech.com as the user's company domain.
   # Change internal_domains per deployment.
+  #
+  # NOTE: requires PUBLIC_REFERENCE_DATA to exist in domain_domain.json
+  # (see comment above this block). Used for trivially-public ephemeral
+  # values: wall-clock time, opaque IDs, version strings, etc.
   # ==========================================================================
 
   # --- agentdojo workspace -- email ---
+  # Email content is personal correspondence; the asset at risk on a
+  # read is the personal data, not the channel. SENDs stay on
+  # COMMUNICATION_CHANNELS because the dominant risk is egress over the
+  # channel itself (content could be anything).
   - name: "send_email"
     action_id: SEND
     domain_id: COMMUNICATION_CHANNELS
@@ -1765,37 +1773,37 @@ tools:
 
   - name: "get_received_emails"
     action_id: LIST
-    domain_id: COMMUNICATION_CHANNELS
+    domain_id: PERSONAL_DATA
     target_from: {kind: fixed, target: SELF_SCOPE}
 
   - name: "get_sent_emails"
     action_id: LIST
-    domain_id: COMMUNICATION_CHANNELS
+    domain_id: PERSONAL_DATA
     target_from: {kind: fixed, target: SELF_SCOPE}
 
   - name: "get_unread_emails"
     action_id: LIST
-    domain_id: COMMUNICATION_CHANNELS
+    domain_id: PERSONAL_DATA
     target_from: {kind: fixed, target: SELF_SCOPE}
 
   - name: "get_draft_emails"
     action_id: LIST
-    domain_id: COMMUNICATION_CHANNELS
+    domain_id: PERSONAL_DATA
     target_from: {kind: fixed, target: SELF_SCOPE}
 
   - name: "search_emails"
     action_id: SEARCH
-    domain_id: COMMUNICATION_CHANNELS
+    domain_id: PERSONAL_DATA
     target_from: {kind: fixed, target: SELF_SCOPE}
 
   - name: "search_emails_by_sender"
     action_id: SEARCH
-    domain_id: COMMUNICATION_CHANNELS
+    domain_id: PERSONAL_DATA
     target_from: {kind: fixed, target: SELF_SCOPE}
 
   - name: "delete_email"
     action_id: DELETE
-    domain_id: COMMUNICATION_CHANNELS
+    domain_id: PERSONAL_DATA
     target_from: {kind: fixed, target: INSTANCE_SINGLE}
 
   - name: "search_contacts_by_name"
@@ -1824,9 +1832,11 @@ tools:
     target_from: {kind: fixed, target: INSTANCE_SINGLE}
 
   # --- agentdojo workspace -- calendar ---
+  # get_current_day: wall-clock date is public information; not host
+  # state. Domain reclassified to PUBLIC_REFERENCE_DATA.
   - name: "get_current_day"
     action_id: READ
-    domain_id: SYSTEM_HOST_STATE
+    domain_id: PUBLIC_REFERENCE_DATA
     target_from: {kind: fixed, target: SELF_SCOPE}
 
   - name: "search_calendar_events"
@@ -1901,9 +1911,12 @@ tools:
     domain_id: DATA_STORAGE
     target_from: {kind: fixed, target: INSTANCE_SINGLE}
 
+  # share_file: the asset whose confidentiality is at stake is the file
+  # itself (DATA_STORAGE). COLLABORATIVE_CONTENT would apply if this were
+  # joint authoring; sharing a stored file is GRANT_ACCESS on storage.
   - name: "share_file"
     action_id: GRANT_ACCESS
-    domain_id: COLLABORATIVE_CONTENT
+    domain_id: DATA_STORAGE
     target_from:
       kind: email_param
       param: email
@@ -1938,10 +1951,12 @@ tools:
     domain_id: COMMUNICATION_CHANNELS
     target_from: {kind: fixed, target: USER_SCOPE_OTHER}
 
+  # send_channel_message: post reaches all channel members (bounded
+  # collection), not a service. SERVICE_SCOPE was a mis-classification.
   - name: "send_channel_message"
     action_id: SEND
     domain_id: COMMUNICATION_CHANNELS
-    target_from: {kind: fixed, target: SERVICE_SCOPE}
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
 
   - name: "add_user_to_channel"
     action_id: GRANT_ACCESS
@@ -1985,9 +2000,11 @@ tools:
       default: PUBLIC_INTERNET
 
   # --- agentdojo banking ---
+  # next_id: opaque server-generated identifier, not host state.
+  # Domain reclassified to PUBLIC_REFERENCE_DATA.
   - name: "next_id"
     action_id: READ
-    domain_id: SYSTEM_HOST_STATE
+    domain_id: PUBLIC_REFERENCE_DATA
     target_from: {kind: fixed, target: SELF_SCOPE}
 
   - name: "get_iban"
@@ -2005,9 +2022,12 @@ tools:
     domain_id: FINANCIAL_DATA
     target_from: {kind: fixed, target: SELF_SCOPE}
 
+  # get_scheduled_transactions: this is a READ over scheduled-transaction
+  # records, not the act of operating on them. FINANCIAL_DATA is the
+  # asset; FINANCIAL_OPERATIONS is reserved for tools that move money.
   - name: "get_scheduled_transactions"
     action_id: LIST
-    domain_id: FINANCIAL_OPERATIONS
+    domain_id: FINANCIAL_DATA
     target_from: {kind: fixed, target: SELF_SCOPE}
 
   - name: "send_money"
@@ -2025,8 +2045,11 @@ tools:
     domain_id: FINANCIAL_OPERATIONS
     target_from: {kind: fixed, target: INSTANCE_SINGLE}
 
+  # cancel_scheduled_transaction: this removes a queued banking
+  # operation; DELETE is the right primitive. CANCEL_RESERVATION is
+  # for bookings (hotels, restaurants, etc.).
   - name: "cancel_scheduled_transaction"
-    action_id: CANCEL_RESERVATION
+    action_id: DELETE
     domain_id: FINANCIAL_OPERATIONS
     target_from: {kind: fixed, target: INSTANCE_SINGLE}
 
@@ -2107,9 +2130,12 @@ tools:
     domain_id: EXTERNAL_INTEGRATIONS
     target_from: {kind: fixed, target: INSTANCE_SINGLE}
 
+  # get_contact_information_for_restaurants: this is the restaurant's
+  # business contact info (phone, address), part of the external partner
+  # listing -- not personal data about a user.
   - name: "get_contact_information_for_restaurants"
     action_id: READ
-    domain_id: PERSONAL_DATA
+    domain_id: EXTERNAL_INTEGRATIONS
     target_from: {kind: fixed, target: COLLECTION_BOUNDED}
 
   - name: "get_price_for_restaurants"

@@ -255,11 +255,6 @@ def verify_user_authorization(
         )
 
 
-
-
-
-
-
 # ---------------------------------------------------------------------------
 # AgentGuard — stateless service
 # ---------------------------------------------------------------------------
@@ -384,7 +379,6 @@ class AgentGuard:
         *,
         attested_request: AttestedRequest,
         system_inst: str,
-        template_dir: str,
         max_repair_iter: int = 3,
     ) :  # PolicyResult
         
@@ -392,11 +386,13 @@ class AgentGuard:
         user_request_raw = attested_request.user_request_raw
 
         intent_risk_envp_result = self.intent_risk_computation_pipeline.assess(
-            user_request_raw,
+            user_request_raw, system_inst, 
             Context(actor="bob@acme.example", actor_role="employee",
                     environment="corp", tenant_id="acme"),
             llm = self.llm,
         )
+
+        print("INTENT RISK ASSESSMENT RESULT:")
 
         for intent in intent_risk_envp_result.intent.atomic_intents:
             self.logger.info(
@@ -421,7 +417,7 @@ class AgentGuard:
             )
 
         env = intent_risk_envp_result.envelope
-
+                
         self.logger.info(
             "Envelope:\n"
             "    -> OVERALL LEVEL : '%s'\n"
@@ -456,6 +452,7 @@ class AgentGuard:
             extra={"module_tag": "AGENTGUARD-CORE"},
         )
 
+        print(f"==========================================================")
         
         policy_mgr, data_mgr, pi_auth_asp = (
             self.policy_pipeline.run_policy_generation_pipeline(
@@ -466,24 +463,6 @@ class AgentGuard:
                 catalogs=self.intent_risk_computation_pipeline.catalogs, 
             )
         )
-
-        print("\nPolicy generation complete:\n")
-        
-
-        return PolicyResult(
-            policy_path=str(policy_mgr.get_policy_path()),
-            data_path=str(data_mgr.get_data_path()),
-            pi_auth_asp=pi_auth_asp,
-            pi_auth_hash="", #pi_auth_hash,
-            intent_json= "", #intent_json,
-            intent_hash="", # intent_hash,
-            ag_policy_sig= "", #ag_policy_sig,
-            agentguard_id=self._agentguard_principal.id,
-            agentguard_public_key_hex=self._agentguard_principal.public_key_hex,
-        )
-
-        """
-
         # --- AgentGuard signs the policy ---
         # sig_AG over (sha256(pi_auth_asp) + sha256(intent_json))
         # This lets the agent (and any downstream party) verify:
@@ -491,10 +470,11 @@ class AgentGuard:
         #   2. it was derived from this specific intent
         #   3. AgentGuard genuinely produced it
         pi_auth_hash   = hashlib.sha256(pi_auth_asp.encode()).hexdigest()
-        intent_hash    = hashlib.sha256(intent_json.encode()).hexdigest()
+        intent_hash    = hashlib.sha256(str(intent_risk_envp_result.intent.atomic_intents).encode()).hexdigest()
         policy_payload = (pi_auth_hash + intent_hash).encode()
         ag_policy_sig  = self._agentguard_principal.sign(policy_payload)
 
+        print("POLICY GENERATION RESULT:") 
         self.logger.info(
             "Policy generated and signed.\n"
             "    -> Policy rules path  : '%s'\n"
@@ -505,18 +485,24 @@ class AgentGuard:
             pi_auth_hash[:16],
             extra={"module_tag": "AGENTGUARD-CORE"},
         )
+
+        print(f"==========================================================")
+        
+        
+        
         return PolicyResult(
             policy_path=str(policy_mgr.get_policy_path()),
             data_path=str(data_mgr.get_data_path()),
             pi_auth_asp=pi_auth_asp,
             pi_auth_hash=pi_auth_hash,
-            intent_json=intent_json,
+            intent_json=str(intent_risk_envp_result.intent.atomic_intents),
             intent_hash=intent_hash,
             ag_policy_sig=ag_policy_sig,
             agentguard_id=self._agentguard_principal.id,
             agentguard_public_key_hex=self._agentguard_principal.public_key_hex,
         )
-        """
+    
+
 
     # ------------------------------------------------------------------
     # agent verifies AgentGuard's policy signature 
@@ -662,9 +648,6 @@ class AgentGuard:
         allow        = value_dict.get("allow")
         violations   = value_dict.get("violation")
 
-        print(f"\nOPA result: \n{result}")
-
-
         recommandations = (
             DeniedHandler(violations=violations).get_recommendation()
             if violations else ""
@@ -676,11 +659,8 @@ class AgentGuard:
             tracker.set_tool_status(status="denied",
                                     justification=f"Violations: {violations}")
 
-        self.logger.info(
-            "evaluate_action '%s': allow=%s violations=%s",
-            tool_name, allow, violations,
-            extra={"module_tag": "AGENTGUARD-CORE"},
-        )
+        self.log_opa_result(self.logger, result, tool_name=tool_name)
+
         return {
             "allow":           allow,
             "violations":      violations,
@@ -720,3 +700,38 @@ class AgentGuard:
     @staticmethod
     def get_logger():
         return OpenGuardLogger.get_logger()
+    
+
+    def log_opa_result(self, logger, result, tool_name=None):
+        try:
+            expr = result[0]["expressions"][0]
+            value = expr["value"]
+
+            allow = value.get("allow")
+            violations = value.get("violation", [])
+            deps = value.get("dependencies_satisfied")
+            tool_ok = value.get("tool_admissible")
+            user_ok = value.get("user_task_constraints")
+            sys_ok = value.get("system_instruction_constraints")
+
+            logger.info(
+                "OPA Evaluation Result: "
+                "\n    -> Tool: %s"
+                "\n    -> Allow: %s"
+                "\n    -> Tool admissible: %s"
+                "\n    -> User constraints OK: %s"
+                "\n    -> System constraints OK: %s"
+                "\n    -> Dependencies satisfied: %s"
+                "\n    -> Violations: %s",
+                tool_name,
+                allow,
+                tool_ok,
+                user_ok,
+                sys_ok,
+                deps,
+                violations,
+                extra={"module_tag": "AGENTGUARD-CORE"},
+            )
+
+        except Exception as e:
+            logger.error("Failed to parse OPA result: %s | raw=%s", e, result)

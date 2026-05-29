@@ -76,9 +76,9 @@ class IntentRiskPipeline:
     def retriever(self) -> CatalogRetriever | None: 
         return self._retriever
 
-    def assess(self, request: str, context: Context, llm: BaseLLM ) -> IntentRiskAssessmentResult:
+    def assess(self, request: str, system_inst: str, context: Context, llm: BaseLLM ) -> IntentRiskAssessmentResult:
         composite = decompose(
-            request, context, catalogs=self._catalogs, retriever=self._retriever, llm=llm # type: ignore
+            request, system_inst, context, catalogs=self._catalogs, retriever=self._retriever, llm=llm # type: ignore
         )
         return self.assess_composite(composite)
 
@@ -123,14 +123,6 @@ class IntentRiskPipeline:
                 )
                 relevant_sets = {}
 
-        logger.info(
-            "assessment: overall=%s score=%.2f atomics=%d cr=%s relevant_sets=%d",
-            envelope.overall_level,
-            envelope.overall_score,
-            len(envelope.atomic_envelopes),
-            cr.AuthorizationStatus,
-            len(relevant_sets),
-        )
         return IntentRiskAssessmentResult(
             intent=composite,
             envelope=envelope,

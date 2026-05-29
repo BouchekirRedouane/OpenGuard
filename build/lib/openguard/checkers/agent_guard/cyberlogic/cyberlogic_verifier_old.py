@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
 from ..cyberlogic import crypto
-from .models import AttestedRequest, Delegation, DelegationType, Entity, EntityType
+from .cyberlogic_models import AttestedRequest, Delegation, DelegationType, Entity, EntityType
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────

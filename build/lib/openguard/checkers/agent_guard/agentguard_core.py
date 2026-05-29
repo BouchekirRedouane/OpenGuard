@@ -20,24 +20,28 @@ from .engine.asp_engine import ClingoEngine
 from .pipline.policy_generatation_pipline import PolicyGenerationPipeline
 from .tracker.tracker import ToolTracker
 from .pdp.denied_handler import DeniedHandler
-from .tool_mgr.tool_registry import ToolRegistry
-from .tool_mgr.tool_spec import ToolSpec, ParameterSpec
-from .types import ACTION_RISK, ACTION_TO_CATEGORY
-from .tool_mgr.tool_inference_helper import ToolInferenceHelperRegex
+
+from .policy.policy_generation import generate_policy_bundle
+
 from .policy.policy_bundle import PolicyBundle
+
+
+from .tool_mgr.tool_inference_helper import ToolInferenceHelperRegex
+from .tool_mgr.tool_registry import ToolRegistry
+
 
 from .cyberlogic.principals import (
     Actor, Authority, Orchestrator,
     Principal,
 )
-from .cyberlogic.models import (
+from .cyberlogic.cyberlogic_models import (
     ActionRequest, Delegation, DelegationType,
     Entity, EntityType, AttestedRequest, new_id, 
 )
 
 from .intent_mgr.intent_risk_pipeline import IntentRiskPipeline, Context 
-from .intent_mgr.tool_descriptor import ToolCall, load_tool_registry
-from .intent_mgr.tool_risk_check import check_tool_risk
+from .tool_mgr.tool_descriptor import ToolCall, load_tool_registry
+from .tool_mgr.tool_risk_check import check_tool_risk
 
 
 from .cyberlogic.proof_bundle import ProofBundle, BundleBuilder
@@ -66,7 +70,7 @@ class PolicyResult:
 class InitResult:
     actors: Dict[str, Actor]        # tool_name -> Actor
     delegations: List[Delegation]   # orch -> actor terminal delegations
-    tool_registry: ToolRegistry
+    tool_registry: ToolRegistry 
 
 def create_authority(id: str, name: str) -> Authority:
     sk, pub = crypto.generate_keypair()
@@ -380,7 +384,6 @@ class AgentGuard:
         *,
         attested_request: AttestedRequest,
         system_inst: str,
-        tool_registry: ToolRegistry,
         template_dir: str,
         max_repair_iter: int = 3,
     ) :  # PolicyResult
@@ -388,117 +391,98 @@ class AgentGuard:
 
         user_request_raw = attested_request.user_request_raw
 
-        result = self.intent_risk_computation_pipeline.assess(
-            user_request_raw,
+        intent_risk_envp_result = self.intent_risk_computation_pipeline.assess(
+            user_request_raw, system_inst, 
             Context(actor="bob@acme.example", actor_role="employee",
                     environment="corp", tenant_id="acme"),
             llm = self.llm,
         )
 
-
-        # CompositeIntent
-        # print("result.intent.atomic_intents:\n",result.intent.atomic_intents)
-        # print("result.intent.constraints:\n",result.intent.constraints)
-        # print("result.intent.context:\n",result.intent.context)
-
-        # Envelope
-        # print("result.envelope.overall_level:\n",result.envelope.overall_level)
-        # print("result.envelope.overall_score:\n",result.envelope.overall_score)
-        # print("result.envelope.atomic_envelopes:\n",result.envelope.atomic_envelopes)
-
-        # Relevant sets
-        # print("result.relevant_sets_by_atomic:\n",result.relevant_sets_by_atomic)
-
-                
-        for intent in result.intent.atomic_intents:
-
+        for intent in intent_risk_envp_result.intent.atomic_intents:
             self.logger.info(
-                "Intent :\n"
-                "    -> ID       : '%s'\n"
-                "    -> GOAL : '%s'\n"
-                "    -> ACTIONS       : '%s'\n"
-                "    -> DOMAINS   : %s",
-                "    -> TARGETS   : %s",
-                "    -> PARAMS   : %s",
-                "    -> RATIONALE   : %s",
-                "    -> DEPENDS_ON   : %s",
-                intent.id, intent.goal, intent.action_id, intent.domain_id,
-                intent.target_id, intent.parameters, intent.rationale, intent.depends_on,
+                "Intent:\n"
+                "    -> ID         : '%s'\n"
+                "    -> GOAL       : '%s'\n"
+                "    -> ACTIONS    : '%s'\n"
+                "    -> DOMAINS    : '%s'\n"
+                "    -> TARGETS    : '%s'\n"
+                "    -> PARAMS     : '%s'\n"
+                "    -> RATIONALE  : '%s'\n"
+                "    -> DEPENDS_ON : '%s'",
+                intent.id,
+                intent.goal,
+                intent.action_id,
+                intent.domain_id,
+                intent.target_id,
+                intent.parameters,
+                intent.rationale,
+                intent.depends_on,
                 extra={"module_tag": "AGENTGUARD-CORE"},
             )
 
+        env = intent_risk_envp_result.envelope
 
-
-        return None
-        """
-        Extract intent from the user's request and generate Rego + ASP policy.
-        AgentGuard signs the policy so the agent can verify it is genuine
-        and was derived from the user's original request.
-
-        Returns PolicyResult — AgentGuard stores nothing.
-        Caller (agent side) stores policy_path, data_path, pi_auth_asp, etc.
-        """
-        
-
-        # --- Intent extraction ---
-
-
-
-        '''
-        pipeline    = IntentPipeline(extractor=LLMExtractor(self.llm))
-        intent      = pipeline.run(user_request_raw)
-        
-        intent_json = json.dumps(
-            {
-                "user_request":        intent.user_request,
-                "domain":              intent.domain.value,
-                "actions":             [a.value for a in intent.actions],
-                "highest_risk_action": intent.highest_risk_action.value,
-                "target":              intent.target.value,
-                "constraints":         [c.value for c in intent.constraints],
-                "risk_level":          int(intent.risk_level),
-            },
-            sort_keys=True,
-        )
         self.logger.info(
-            "Intent extraction:\n"
-            "    -> DOMAIN       : '%s'\n"
-            "    -> HIGHEST_RISK : '%s'\n"
-            "    -> TARGET       : '%s'\n"
-            "    -> RISK_LEVEL   : %s",
-            intent.domain, intent.highest_risk_action,
-            intent.target, intent.risk_level,
+            "Envelope:\n"
+            "    -> OVERALL LEVEL : '%s'\n"
+            "    -> OVERALL SCORE : '%.3f'\n"
+            "    -> ATOMIC COUNT  : '%d'",
+            env.overall_level,
+            env.overall_score,
+            len(env.atomic_envelopes),
             extra={"module_tag": "AGENTGUARD-CORE"},
         )
-        
 
 
-
-
-        # --- Rego + ASP policy generation ---
-        intent_scoped_tools = tool_registry.filter_for_intent(
-            intent=intent,
-            strict_category_match=False,
-            strict_domain_match=False,
+        self.logger.info(
+            "Relevant Sets:\n"
+            "    -> ATOMIC COUNT: '%d'\n"
+            "    -> DETAILS     : %s",
+            len(intent_risk_envp_result.relevant_sets_by_atomic),
+            intent_risk_envp_result.relevant_sets_by_atomic,
+            extra={"module_tag": "AGENTGUARD-CORE"},
         )
+
+        self.logger.info(
+            "Assessment Summary:\n"
+            "    -> INTENTS      : '%d'\n"
+            "    -> SCORE        : '%.3f'\n"
+            "    -> LEVEL        : '%s'\n"
+            "    -> RELEVANCE ON : '%s'",
+            len(intent_risk_envp_result.intent.atomic_intents),
+            intent_risk_envp_result.envelope.overall_score,
+            intent_risk_envp_result.envelope.overall_level,
+            bool(intent_risk_envp_result.relevant_sets_by_atomic),
+            extra={"module_tag": "AGENTGUARD-CORE"},
+        )
+
+        
         policy_mgr, data_mgr, pi_auth_asp = (
             self.policy_pipeline.run_policy_generation_pipeline(
                 user_request_raw=user_request_raw,
-                generated_intent=intent,
-                intent_scoped_tools=intent_scoped_tools,
                 system_inst=system_inst,
-                template_dir=template_dir,
-                max_repair_iter=max_repair_iter,
+                max_repair_iter=3,
+                intent_risk_envp_result= intent_risk_envp_result,   
+                catalogs=self.intent_risk_computation_pipeline.catalogs, 
             )
         )
 
+        print("\nPolicy generation complete:\n")
+        
 
+        return PolicyResult(
+            policy_path=str(policy_mgr.get_policy_path()),
+            data_path=str(data_mgr.get_data_path()),
+            pi_auth_asp=pi_auth_asp,
+            pi_auth_hash="", #pi_auth_hash,
+            intent_json= "", #intent_json,
+            intent_hash="", # intent_hash,
+            ag_policy_sig= "", #ag_policy_sig,
+            agentguard_id=self._agentguard_principal.id,
+            agentguard_public_key_hex=self._agentguard_principal.public_key_hex,
+        )
 
-
-
-
-
-
+        """
 
         # --- AgentGuard signs the policy ---
         # sig_AG over (sha256(pi_auth_asp) + sha256(intent_json))
@@ -532,8 +516,7 @@ class AgentGuard:
             agentguard_id=self._agentguard_principal.id,
             agentguard_public_key_hex=self._agentguard_principal.public_key_hex,
         )
-
-        '''
+        """
 
     # ------------------------------------------------------------------
     # agent verifies AgentGuard's policy signature 
@@ -574,9 +557,6 @@ class AgentGuard:
         )
         return result
 
-    # ------------------------------------------------------------------
-    # Step 9 — build request-scoped ProofBundle (NOT tool-scoped)
-    # ------------------------------------------------------------------
 
     def build_request_bundle(
         self,
@@ -662,14 +642,17 @@ class AgentGuard:
         policy_path and data_path come from PolicyResult (caller owns them).
         tracker is owned by AgentGuardClient (passed in, not stored here).
         """
-        tracker.track_tool(tool_name=tool_name, tool_args=tool_args)
-        input_str = tracker.to_task_format()
+        # tracker.track_tool(tool_name=tool_name, tool_args=tool_args)
+        # input_str = tracker.to_task_format()
 
         decision     = self.pdp_client.evaluate(
             policy_path=policy_path,
             data_path=data_path,
-            input_str=input_str,
+            tool_name = tool_name,
+            tool_args = tool_args,
             query=query,
+            registry = self.pre_defined_tool_registry,
+            catalogs = self.intent_risk_computation_pipeline.catalogs,
             output_dir=self.output_dir,
         )
         result       = decision.get("result", [])
@@ -678,6 +661,10 @@ class AgentGuard:
         value_dict   = expressions[0].get("value", {}) if expressions else {}
         allow        = value_dict.get("allow")
         violations   = value_dict.get("violation")
+
+        print(f"\nOPA result: \n{result}")
+
+
         recommandations = (
             DeniedHandler(violations=violations).get_recommendation()
             if violations else ""

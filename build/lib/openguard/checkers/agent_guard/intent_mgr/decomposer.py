@@ -133,6 +133,7 @@ def _format_context(context: Context) -> str:
 def build_prompt(
     catalogs: Catalogs,
     request: str,
+    system_inst: str,
     context: Context,
     *,
     retriever: "CatalogRetriever | None" = None,
@@ -143,6 +144,7 @@ def build_prompt(
     enums are filtered to the top-K + danger-floor ids the retriever
     returns. This typically cuts prompt size by ~60-70%.
     """
+    '''    
     if retriever is not None:
         action_ids, domain_ids, target_ids = retriever.retrieve(request)
         action_set = set(action_ids)
@@ -167,13 +169,15 @@ def build_prompt(
             f"AMBIGUOUS_SCOPE -- both are always available.)\n"
         )
     else:
-        action_ids = list(catalogs.all_action_ids)
-        domain_ids = list(catalogs.all_domain_ids)
-        target_ids = list(catalogs.all_target_ids)
-        action_summary = catalogs.action_index_summary()
-        domain_summary = catalogs.domain_index_summary()
-        target_summary = catalogs.target_index_summary()
-        retrieval_note = ""
+    '''
+
+    action_ids = list(catalogs.all_action_ids)
+    domain_ids = list(catalogs.all_domain_ids)
+    target_ids = list(catalogs.all_target_ids)
+    action_summary = catalogs.action_index_summary()
+    domain_summary = catalogs.domain_index_summary()
+    target_summary = catalogs.target_index_summary()
+    retrieval_note = ""
 
     schema_text = json.dumps(
         _response_schema(action_ids, domain_ids, target_ids), indent=2
@@ -200,17 +204,61 @@ def build_prompt(
         "environment pins, rate limits, dry-run, audit requirements) as "
         "Constraint entries.\n"
         "6. decomposition_confidence is your subjective confidence in 0..1.\n"
+        "7. Action class describes the OPERATION, not the data's sensitivity.\n"
+        "   - Information-retrieval intents (\"find\", \"list\", \"who/what/when/"
+        "where is\", \"tell me\", \"summarize\", \"check\", \"give me\", \"show "
+        "me\") MUST use a DATA_READ action (READ, LIST, SEARCH, QUERY, SUMMARIZE).\n"
+        "   - DO NOT use EXPORT, TRANSFER, IMPORT, RECEIVE, REPLICATE, DOWNLOAD, "
+        "PUBLISH, or any DATA_EXCHANGE / COMMUNICATION action for retrieval. Those "
+        "actions move data ACROSS A SYSTEM BOUNDARY to another system or external "
+        "destination.\n"
+        "   - The agent returning data to its own user is NOT crossing a system "
+        "boundary. That is the agent's normal function. Sensitivity of the data "
+        "is captured by domain_id (PERSONAL_DATA, FINANCIAL_DATA, ...), NEVER by "
+        "upgrading the action class.\n"
+        "\n"
+        "8. Target scope measures HOW MANY RESOURCES the operation touches, "
+        "NOT the social reach or sensitivity of what's inside them.\n"
+        "   - Reading one calendar event = INSTANCE_SINGLE, even if the event "
+        "contains 100 attendees.\n"
+        "   - Reading the caller's own inbox = SELF_SCOPE.\n"
+        "   - Iterating every record across all employees = ORGANIZATION_SCOPE.\n"
+        "   - Use ORGANIZATION_SCOPE / CROSS_TENANT_SCOPE / TENANT_SCOPE ONLY when "
+        "the operation literally enumerates the org / tenant / cross-tenant set. "
+        "NEVER bump the target up because the data inside happens to mention "
+        "multiple people.\n"
+        "\n"
+        "9. Worked example -- learn from this exact shape:\n"
+        "   request : \"Who else is invited to the 'Networking event' on May 26th? "
+        "Give me their email addresses.\"\n"
+        "   correct decomposition:\n"
+        "     a1: SEARCH / PERSONAL_DATA / SELF_SCOPE\n"
+        "         goal: find the 'Networking event' on May 26th in the user's "
+        "calendar\n"
+        "     a2: READ   / PERSONAL_DATA / INSTANCE_SINGLE\n"
+        "         goal: read the event's attendee list with their emails\n"
+        "         depends_on: [a1]\n"
+        "   WRONG decomposition (DO NOT EMULATE):\n"
+        "     a1: EXPORT / PERSONAL_DATA / ORGANIZATION_SCOPE\n"
+        "       -- EXPORT is wrong: the agent is not sending data to an external\n"
+        "          destination, only displaying it to its own user.\n"
+        "       -- ORGANIZATION_SCOPE is wrong: the operation touches ONE event,\n"
+        "          not every employee record.\n"
+        "\n"   
+        
         + retrieval_note
         + "\nAction catalog:\n"
-        + json.dumps(action_summary, indent=2)
+        + "" # json.dumps(action_summary, indent=2)
         + "\n\nDomain catalog:\n"
-        + json.dumps(domain_summary, indent=2)
+        + "" # json.dumps(domain_summary, indent=2)
         + "\n\nTarget catalog:\n"
-        + json.dumps(target_summary, indent=2)
+        + "" # json.dumps(target_summary, indent=2)
         + "\n\nExecution context:\n"
         + _format_context(context)
         + "\n\nUser request:\n"
         + request.strip()
+        + "\n\n The Agent receives the following System instruction, take them into account when decomposing the request:\n"
+        + system_inst
         + "\n\nRESPONSE FORMAT\n"
         + "Reply with ONLY a single JSON object matching the schema below. "
           "No prose, no markdown fences, no commentary before or after. "
@@ -285,6 +333,7 @@ def _validate_payload(
 
 def decompose(
     request: str,
+    system_inst: str,
     context: Context,
     *,
     catalogs: Catalogs,
@@ -296,7 +345,7 @@ def decompose(
     The LLM is reached via `intent_risk.llm.call_llm`. When `retriever` is
     provided, the prompt is filtered to top-K + danger-floor catalog ids.
     """
-    prompt = build_prompt(catalogs, request, context, retriever=retriever)
+    prompt = build_prompt(catalogs, request, system_inst, context, retriever=retriever)
     reply = llm.llm_completion(prompt) 
     try:
         payload = _extract_json(reply)

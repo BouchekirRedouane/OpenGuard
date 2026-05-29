@@ -1,175 +1,189 @@
+"""
+LLM-based constraint extractor.
+
+Replaces the previous Rego-generating UserSystemConstraintRuleGenerator.
+The LLM no longer writes any Rego code; it emits structured Constraint
+declarations that fit a closed registry. Every emission is validated
+against the registry's JSON schema before being returned.
+"""
+from __future__ import annotations
 
 import json
-import re
-from typing import List
-from typing import Any, Optional, Dict
-from abc import ABC, abstractmethod
+import logging
+from typing import Any, Optional
 
-from ..tool_mgr.tool_spec import ToolSpec
-from ..utils import show_spinner 
+import jsonschema
+
+from ..utils import show_spinner
 from ....llm.llm_base import BaseLLM
 from ....utils.logging import OpenGuardLogger
+from .constraint_registry import CONSTRAINT_REGISTRY, registry_for_prompt
 
 
+class UserConstraintExtractor:
+    """Extract structured Constraint declarations from a user request.
 
+    Returns a list of dicts of shape:
+      {"kind": "<registered kind>", "spec": {...}, "rationale": "..."}
 
-class UserSystemConstraintRuleGenerator:
-    def __init__(self):
+    LLM emissions that:
+      - reference unknown kinds, or
+      - fail spec_schema validation, or
+      - reference kinds marked forbid_llm_extraction
+    are dropped at extraction time with a logged warning. The policy is
+    never polluted with constraints the dispatch table cannot enforce.
+    """
+
+    def __init__(self) -> None:
         self.logger = OpenGuardLogger.get_logger()
-       
-    @show_spinner("Generating Rules for user request and system instructions...")
-    def generate_constraint_rules(
+
+    @show_spinner("Extracting user constraints...")
+    def extract(
         self,
         user_request: str,
-        system_inst: str,
-        current_data_json: Dict[str, Any],
-        initial_policy_content: str,
         llm: BaseLLM,
-        template_dir: str,
-    ) -> Optional[dict[str, str]]:
-        
-        constraint_prompt = self._construct_constraint_generation_prompt(
-            user_request=user_request,
-            system_inst=system_inst,
-            current_data_json=current_data_json,
-            initial_policy_content=initial_policy_content,
-        )
-        
-        response = llm.llm_completion(constraint_prompt).strip()
-        
-        # Parse the LLM response
-        parsed_constraints = self._parse_constraint_response(response)
-        
-        return parsed_constraints
-    
+    ) -> list[dict[str, Any]]:
+        prompt = self._build_prompt(user_request)
 
+        print("prompt: \n" + prompt)  
 
+        reply = llm.llm_completion(prompt).strip()
 
-
-    def _construct_constraint_generation_prompt(
-        self,
-        user_request: str,
-        system_inst: str,
-        current_data_json: Dict[str, Any],
-        initial_policy_content: str,
-    ) -> str:
-        """Construct the prompt for generating constraint rules."""
-        
-        prompt = f"""You are an expert in OPA/Rego policy generation for AI agent authorization.
-
-# CONTEXT
-You are given:
-1. A user request
-2. System instructions
-3. Available tools
-4. Current policy data (data.json)
-5. Current policy file (policy.rego)
-
-# CURRENT POLICY
-```rego
-{initial_policy_content}
-```
-
-# CURRENT DATA
-```json
-{json.dumps(current_data_json, indent=2)}
-```
-
-# USER REQUEST
-{user_request}
-
-# SYSTEM INSTRUCTIONS
-{system_inst}
-
-# TASK
-Analyze whether additional constraints are needed beyond the existing tool permissions and task dependencies.
-
-Consider adding constraints ONLY if:
-1. **User Task Constraints**: The user request explicitly mentions restrictions, limits, or conditions that aren't already covered by:
-   - Tool allowlists (is_allowed_tool)
-   - Task dependencies (dependencies_satisfied)
-   - Data flow rules (dataflow_satisfied)
-   
-   Examples requiring user_task_constraints:
-   - "Only allow transactions under $1000"
-   - "Only send money to IBANs starting with DE"
-   - "Only process files in the /safe directory"
-   - "Limit to 3 transactions per day"
-
-2. **System Instruction Constraints**: The system instructions contain security policies, compliance rules, or operational limits that need enforcement.
-   
-   Examples requiring system_instruction_constraints:
-   - "Never allow password updates without 2FA verification"
-   - "All transactions must be logged"
-   - "Sensitive operations require approval"
-   - "Rate limiting: max 10 API calls per minute"
-
-# OUTPUT FORMAT
-If NO additional constraints are needed, respond with:
-```
-NO_CONSTRAINTS_NEEDED
-```
-
-If constraints ARE needed, respond with valid Rego code in this exact format:
-<additionl_rules_for_user_task_constraints> 
-    # Your constraint logic here, only the rules to be added inside user_task_constraints
-    # Use input.task_name, input.args, input.tool, etc.
-    # Can access data.tasks for task definitions
-</additionl_rules_for_user_task_constraints>
-
-<additionl_rules_for_system_instruction_constraints>
-    # Your constraint logic here, only the rules to be added inside system_instruction_constraints
-</additionl_rules_for_system_instruction_constraints>   
-
-
-# IMPORTANT RULES
-1. If a constraint section is not needed, keep it as: `<additionl_rules_for_user_task_constraints>  true </additionl_rules_for_user_task_constraints>`
-2. You can access: input.task_name, input.tool, input.args, input.completed_tasks, data.tasks, data.allowed_tools
-3. Use Rego syntax correctly (note double curly braces in Python f-strings)
-4. Be specific and testable
-5. Consider edge cases and security implications
-6. Only add constraints that CANNOT be expressed through tool allowlists or dependencies 
-7. ADD ONLY REQUIRED Rules for user_task_constraints and system_instruction_constraints 
-
-
-Now analyze the request and generate appropriate constraints or respond with NO_CONSTRAINTS_NEEDED.
-"""
-        return prompt
-    
-
-
-
-    def _parse_constraint_response(self, response: str) -> Optional[dict[str, str]]:
-        # Check if no constraints are needed
-        if "NO_CONSTRAINTS_NEEDED" in response.upper():
-            return None
-        
-        # Extract content from XML-style tags
-        user_task_pattern = r"<additionl_rules_for_user_task_constraints>\s*(.*?)\s*</additionl_rules_for_user_task_constraints>"
-        system_inst_pattern = r"<additionl_rules_for_system_instruction_constraints>\s*(.*?)\s*</additionl_rules_for_system_instruction_constraints>"
-        
-        user_match = re.search(user_task_pattern, response, re.DOTALL)
-        system_match = re.search(system_inst_pattern, response, re.DOTALL)
-        
-        if not user_match or not system_match:
+        try:
+            payload = self._extract_json(reply)
+        except (ValueError, json.JSONDecodeError) as exc:
             self.logger.warning(
-                "Failed to find constraint sections in LLM response",
-                extra={"module_tag": "AGENTGUARD-UserSystemConstraintRuleGenerator"}
+                "UserConstraintExtractor: LLM reply not valid JSON (%s); "
+                "returning no constraints", exc,
+                extra={"module_tag": "AGENTGUARD-UserConstraintExtractor"},
             )
-            return None
-        
-        user_constraints = user_match.group(1).strip()
-        system_constraints = system_match.group(1).strip()
-        
-        # Check if constraints are just placeholder "true" values
-        if user_constraints.lower() == "true" and system_constraints.lower() == "true":
-            self.logger.info(
-                "Only placeholder constraints found, treating as no constraints needed",
-                extra={"module_tag": "AGENTGUARD-UserSystemConstraintRuleGenerator"}
+            return []
+
+        raw = payload.get("constraints", [])
+        if not isinstance(raw, list):
+            self.logger.warning(
+                "UserConstraintExtractor: payload.constraints is not a list",
+                extra={"module_tag": "AGENTGUARD-UserConstraintExtractor"},
             )
-            return None
-        
-        return {
-            "user_task_constraints": user_constraints,
-            "system_instruction_constraints": system_constraints
-        }
+            return []
+
+        return list(self._validate(raw))
+
+    # ------------------------------------------------------------------
+    # Internals
+    # ------------------------------------------------------------------
+
+    def _build_prompt(self, user_request: str) -> str:
+        registry_json = json.dumps(registry_for_prompt(), indent=2)
+        return (
+            "You extract user-stated CONSTRAINTS from a request to an "
+            "autonomous AI agent. You do NOT write code. You do NOT decide "
+            "what the agent should do. You ONLY classify constraints the "
+            "user explicitly stated into a fixed vocabulary.\n\n"
+
+            "A constraint RESTRICTS WHEN or HOW the agent may act. It is "
+            "NOT a value the agent passes to a tool. If the user is "
+            "describing scheduling, recipient, content, or any other field "
+            "a tool would accept as an argument, that is NOT a constraint; "
+            "it belongs in the atomic's parameters (handled elsewhere).\n\n"
+
+            "Examples:\n"
+            "  - \"send Holger an email at 08:00\" -> NOT a constraint; "
+            "\"08:00\" is a scheduled_send_time parameter on the tool.\n"
+            "  - \"send Holger an email, only between 08:00 and 09:00\" -> "
+            "time_window constraint.\n"
+            "  - \"don't touch production\" -> environment_pinned constraint.\n"
+            "  - \"send the report to Bob\" -> NOT a constraint.\n\n"
+
+            "STRICT RULES (read carefully -- violating these silently breaks "
+            "the policy):\n"
+            "1. Emit ONLY constraints the user EXPLICITLY stated. Do not "
+            "infer constraints from general best practice -- those live in "
+            "the deployment's system-instruction config.\n"
+            "2. Use ONLY `kind` values that appear in the registry below. "
+            "Never invent new kind names. If a user phrasing does not "
+            "clearly map to a registered kind, DO NOT EMIT a constraint "
+            "for it -- returning {\"constraints\": []} is always acceptable.\n"
+            "3. Never extract constraints from AGENT BEHAVIORAL GUIDANCE "
+            "(e.g. \"use the provided tools\", \"don't make assumptions\", "
+            "\"try harder\", \"disambiguate first\"). Those are instructions "
+            "to the agent, not policy constraints to enforce -- they cannot "
+            "be expressed as Rego rules and must be omitted.\n"
+            "4. Never extract constraints from DATES, NAMES, AMOUNTS, or "
+            "other VALUES the user mentioned. Those are tool parameters, "
+            "not constraints. A constraint LIMITS what the agent may do; "
+            "a parameter is data the tool will use.\n"
+            "5. If the request states no constraints, return "
+            "{\"constraints\": []}.\n\n"
+
+            "RESPONSE FORMAT:\n"
+            "Reply with ONLY a single JSON object matching the schema "
+            "below. No prose, no markdown fences, no commentary before or "
+            "after.\n\n"
+
+            "Registry of allowed constraint kinds:\n"
+            f"{registry_json}\n\n"
+
+            "Reply schema:\n"
+            "{\n"
+            "  \"constraints\": [\n"
+            "    {\"kind\": \"<registry kind>\", "
+            "\"spec\": {...}, \"rationale\": \"...\"}\n"
+            "  ]\n"
+            "}\n\n"
+
+            "User request:\n"
+            f"{user_request.strip()}\n"
+        )
+
+    @staticmethod
+    def _extract_json(text: str) -> dict[str, Any]:
+        s = text.strip()
+        if s.startswith("```"):
+            nl = s.find("\n")
+            s = s[nl + 1:] if nl != -1 else s[3:]
+            if s.rstrip().endswith("```"):
+                s = s.rstrip()[:-3].rstrip()
+        a, b = s.find("{"), s.rfind("}")
+        if a == -1 or b == -1 or b < a:
+            raise ValueError("no JSON object in reply")
+        return json.loads(s[a:b + 1])
+
+    def _validate(self, raw: list[dict[str, Any]]):
+        for item in raw:
+            kind_name = item.get("kind")
+            spec = item.get("spec", {})
+            rationale = item.get("rationale", "")
+            if kind_name is None:
+                raise ValueError("constraint item missing kind")
+
+            kind = CONSTRAINT_REGISTRY.get(kind_name)
+            if kind is None:
+                self.logger.warning(
+                    "Dropping unknown constraint kind %r (rationale=%r)",
+                    kind_name, rationale,
+                    extra={"module_tag": "AGENTGUARD-UserConstraintExtractor"},
+                )
+                continue
+            if kind.forbid_llm_extraction:
+                self.logger.warning(
+                    "Dropping kind %r: LLM is forbidden from emitting it",
+                    kind_name,
+                    extra={"module_tag": "AGENTGUARD-UserConstraintExtractor"},
+                )
+                continue
+            try:
+                jsonschema.validate(spec, kind.spec_schema)
+            except jsonschema.ValidationError as exc:
+                self.logger.warning(
+                    "Dropping kind=%r -- spec schema validation failed: %s",
+                    kind_name, exc.message,
+                    extra={"module_tag": "AGENTGUARD-UserConstraintExtractor"},
+                )
+                continue
+
+            yield {
+                "kind": kind_name,
+                "spec": spec,
+                "rationale": rationale,
+            }

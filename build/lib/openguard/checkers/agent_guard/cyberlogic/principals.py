@@ -4,7 +4,7 @@ from typing import Callable, Optional
 from ..utils import OpenGuardLogger
 
 from . import crypto
-from .models import (
+from .cyberlogic_models import (
     Delegation,
     DelegationType,
     Entity,
