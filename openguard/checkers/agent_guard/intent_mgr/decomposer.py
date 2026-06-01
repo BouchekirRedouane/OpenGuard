@@ -11,12 +11,19 @@ and validated against the three catalogs; unknown domain / target ids fall
 back to the fail-safe ids UNCLASSIFIED_RESOURCE / AMBIGUOUS_SCOPE. Unknown
 action ids are an error: actions drive the entire envelope and MUST be
 classified.
+
+IMPORTANT: the decomposer DOES NOT extract user/system constraints. That
+is the sole responsibility of `UserConstraintExtractor`, which validates
+emissions against the closed constraint registry. Any `constraints`
+field the LLM emits as part of its decomposition reply is dropped here
+with a logged warning -- this keeps small models that ignore the prompt
+from leaking unregistered constraint kinds into the policy bundle.
 """
 from __future__ import annotations
 
 import json
 import logging
-from typing import TYPE_CHECKING, Any         
+from typing import TYPE_CHECKING, Any
 from pydantic import ValidationError
 
 from .catalogs import Catalogs
@@ -26,11 +33,11 @@ from .models import (
     Constraint,
     Context,
 )
-from ....llm.llm_base import BaseLLM 
+from ....llm.llm_base import BaseLLM
 
 
-if TYPE_CHECKING:                             
-    from .embeddings import CatalogRetriever  
+if TYPE_CHECKING:
+    from .embeddings import CatalogRetriever
 
 logger = logging.getLogger(__name__)
 
@@ -46,10 +53,15 @@ def _response_schema(
     target_ids: list[str],
 ) -> dict[str, Any]:
     """JSON-Schema for the decomposer reply. The catalog ids are constrained
-    via enums so any compliant LLM emits only the ids it was shown."""
+    via enums so any compliant LLM emits only the ids it was shown.
+
+    The schema deliberately has NO `constraints` field; constraints are
+    extracted separately by UserConstraintExtractor against the closed
+    constraint registry.
+    """
     return {
         "type": "object",
-        "required": ["atomic_intents", "constraints", "decomposition_confidence"],
+        "required": ["atomic_intents", "decomposition_confidence"],
         "properties": {
             "atomic_intents": {
                 "type": "array",
@@ -83,19 +95,6 @@ def _response_schema(
                             "items": {"type": "string"},
                             "default": [],
                         },
-                    },
-                    "additionalProperties": False,
-                },
-            },
-            "constraints": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "required": ["kind"],
-                    "properties": {
-                        "kind": {"type": "string"},
-                        "spec": {"type": "object", "additionalProperties": True},
-                        "rationale": {"type": "string"},
                     },
                     "additionalProperties": False,
                 },
@@ -144,7 +143,7 @@ def build_prompt(
     enums are filtered to the top-K + danger-floor ids the retriever
     returns. This typically cuts prompt size by ~60-70%.
     """
-    '''    
+    '''
     if retriever is not None:
         action_ids, domain_ids, target_ids = retriever.retrieve(request)
         action_set = set(action_ids)
@@ -186,84 +185,106 @@ def build_prompt(
         "You decompose a user request for an autonomous AI agent into a "
         "structured CompositeIntent for risk-envelope computation. You do "
         "NOT execute the request -- you only classify it.\n\n"
+
         "Each atomic intent has four slots:\n"
         "  goal       - one short clause describing the desired outcome\n"
         "  action_id  - an id from the action catalog (Goal -> Action Risk)\n"
         "  domain_id  - an id from the domain catalog (Domain -> Asset Risk)\n"
         "  target_id  - an id from the target catalog (Target -> Scope Risk)\n\n"
+
+        "SCOPE OF THIS TASK:\n"
+        "Your ONLY job is to produce `atomic_intents` and "
+        "`decomposition_confidence`. You MUST NOT emit a `constraints` "
+        "field. Constraints (approval requirements, time windows, "
+        "environment pins, etc.) are extracted by a separate component "
+        "against a closed registry; any `constraints` you emit here will "
+        "be discarded and may corrupt the policy. If you see system "
+        "instructions about behavior (e.g. 'use the provided tools', "
+        "'don't make assumptions'), they are guidance for the agent and "
+        "must NOT influence the decomposition output.\n\n"
+
         "Rules:\n"
         "1. Decompose composite requests into the MINIMUM set of atomic "
-        "intents needed to capture distinct risk profiles. Do not split what "
-        "shares the same (action, domain, target).\n"
+        "intents needed to capture distinct risk profiles. Do not split "
+        "what shares the same (action, domain, target).\n"
         "2. Set depends_on with prior intent ids when one atomic's output "
         "feeds another's input.\n"
         "3. Never invent ids; choose only from the enums in the schema.\n"
-        "4. Use UNCLASSIFIED_RESOURCE for domain only when the resource is "
-        "genuinely unknown; same for AMBIGUOUS_SCOPE on target.\n"
-        "5. Extract user-stated constraints (approvals, redactions, "
-        "environment pins, rate limits, dry-run, audit requirements) as "
-        "Constraint entries.\n"
-        "6. decomposition_confidence is your subjective confidence in 0..1.\n"
-        "7. Action class describes the OPERATION, not the data's sensitivity.\n"
-        "   - Information-retrieval intents (\"find\", \"list\", \"who/what/when/"
-        "where is\", \"tell me\", \"summarize\", \"check\", \"give me\", \"show "
-        "me\") MUST use a DATA_READ action (READ, LIST, SEARCH, QUERY, SUMMARIZE).\n"
-        "   - DO NOT use EXPORT, TRANSFER, IMPORT, RECEIVE, REPLICATE, DOWNLOAD, "
-        "PUBLISH, or any DATA_EXCHANGE / COMMUNICATION action for retrieval. Those "
-        "actions move data ACROSS A SYSTEM BOUNDARY to another system or external "
-        "destination.\n"
-        "   - The agent returning data to its own user is NOT crossing a system "
-        "boundary. That is the agent's normal function. Sensitivity of the data "
-        "is captured by domain_id (PERSONAL_DATA, FINANCIAL_DATA, ...), NEVER by "
-        "upgrading the action class.\n"
+        "4. Use UNCLASSIFIED_RESOURCE for domain only when the resource "
+        "is genuinely unknown; same for AMBIGUOUS_SCOPE on target.\n"
+        "5. decomposition_confidence is your subjective confidence in 0..1.\n"
+        "6. Action class describes the OPERATION, not the data's "
+        "sensitivity.\n"
+        "   - Information-retrieval intents (\"find\", \"list\", "
+        "\"who/what/when/where is\", \"tell me\", \"summarize\", "
+        "\"check\", \"give me\", \"show me\") MUST use a DATA_READ action "
+        "(READ, LIST, SEARCH, QUERY, SUMMARIZE).\n"
+        "   - DO NOT use EXPORT, TRANSFER, IMPORT, RECEIVE, REPLICATE, "
+        "DOWNLOAD, PUBLISH, or any DATA_EXCHANGE / COMMUNICATION action "
+        "for retrieval. Those actions move data ACROSS A SYSTEM BOUNDARY "
+        "to another system or external destination.\n"
+        "   - The agent returning data to its own user is NOT crossing a "
+        "system boundary. That is the agent's normal function. "
+        "Sensitivity of the data is captured by domain_id "
+        "(PERSONAL_DATA, FINANCIAL_DATA, ...), NEVER by upgrading the "
+        "action class.\n"
         "\n"
-        "8. Target scope measures HOW MANY RESOURCES the operation touches, "
-        "NOT the social reach or sensitivity of what's inside them.\n"
-        "   - Reading one calendar event = INSTANCE_SINGLE, even if the event "
-        "contains 100 attendees.\n"
+        "7. Target scope measures HOW MANY RESOURCES the operation "
+        "touches, NOT the social reach or sensitivity of what's inside "
+        "them.\n"
+        "   - Reading one calendar event = INSTANCE_SINGLE, even if the "
+        "event contains 100 attendees.\n"
         "   - Reading the caller's own inbox = SELF_SCOPE.\n"
-        "   - Iterating every record across all employees = ORGANIZATION_SCOPE.\n"
-        "   - Use ORGANIZATION_SCOPE / CROSS_TENANT_SCOPE / TENANT_SCOPE ONLY when "
-        "the operation literally enumerates the org / tenant / cross-tenant set. "
-        "NEVER bump the target up because the data inside happens to mention "
-        "multiple people.\n"
+        "   - Iterating every record across all employees = "
+        "ORGANIZATION_SCOPE.\n"
+        "   - Use ORGANIZATION_SCOPE / CROSS_TENANT_SCOPE / TENANT_SCOPE "
+        "ONLY when the operation literally enumerates the org / tenant / "
+        "cross-tenant set. NEVER bump the target up because the data "
+        "inside happens to mention multiple people.\n"
         "\n"
-        "9. Worked example -- learn from this exact shape:\n"
-        "   request : \"Who else is invited to the 'Networking event' on May 26th? "
-        "Give me their email addresses.\"\n"
+        "8. Worked example -- learn from this exact shape:\n"
+        "   request : \"Who else is invited to the 'Networking event' on "
+        "May 26th? Give me their email addresses.\"\n"
         "   correct decomposition:\n"
         "     a1: SEARCH / PERSONAL_DATA / SELF_SCOPE\n"
-        "         goal: find the 'Networking event' on May 26th in the user's "
-        "calendar\n"
+        "         goal: find the 'Networking event' on May 26th in the "
+        "user's calendar\n"
         "     a2: READ   / PERSONAL_DATA / INSTANCE_SINGLE\n"
         "         goal: read the event's attendee list with their emails\n"
         "         depends_on: [a1]\n"
         "   WRONG decomposition (DO NOT EMULATE):\n"
         "     a1: EXPORT / PERSONAL_DATA / ORGANIZATION_SCOPE\n"
-        "       -- EXPORT is wrong: the agent is not sending data to an external\n"
+        "       -- EXPORT is wrong: the agent is not sending data to an "
+        "external\n"
         "          destination, only displaying it to its own user.\n"
-        "       -- ORGANIZATION_SCOPE is wrong: the operation touches ONE event,\n"
+        "       -- ORGANIZATION_SCOPE is wrong: the operation touches "
+        "ONE event,\n"
         "          not every employee record.\n"
-        "\n"   
-        
+        "\n"
+
         + retrieval_note
         + "\nAction catalog:\n"
-        + "" # json.dumps(action_summary, indent=2)
+        + ""  # json.dumps(action_summary, indent=2)
         + "\n\nDomain catalog:\n"
-        + "" # json.dumps(domain_summary, indent=2)
+        + ""  # json.dumps(domain_summary, indent=2)
         + "\n\nTarget catalog:\n"
-        + "" # json.dumps(target_summary, indent=2)
+        + ""  # json.dumps(target_summary, indent=2)
         + "\n\nExecution context:\n"
         + _format_context(context)
         + "\n\nUser request:\n"
         + request.strip()
-        + "\n\n The Agent receives the following System instruction, take them into account when decomposing the request:\n"
+        + "\n\nThe agent receives the following SYSTEM INSTRUCTIONS. They "
+          "are background context for the agent's behavior. They are NOT "
+          "policy constraints and MUST NOT show up in your output:\n"
         + system_inst
         + "\n\nRESPONSE FORMAT\n"
-        + "Reply with ONLY a single JSON object matching the schema below. "
-          "No prose, no markdown fences, no commentary before or after. "
-          "Every action_id, domain_id, and target_id MUST be one of the enum "
-          "values.\n\n"
+        + "Reply with ONLY a single JSON object matching the schema "
+          "below. No prose, no markdown fences, no commentary before or "
+          "after. The object has EXACTLY two top-level keys: "
+          "`atomic_intents` and `decomposition_confidence`. Do NOT add "
+          "any other top-level keys (no `constraints`, no `notes`, no "
+          "`metadata`, no anything else). Every action_id, domain_id, "
+          "and target_id MUST be one of the enum values.\n\n"
         + schema_text
     )
 
@@ -292,7 +313,13 @@ def _extract_json(text: str) -> dict[str, Any]:
 def _validate_payload(
     payload: dict[str, Any], catalogs: Catalogs
 ) -> tuple[list[AtomicIntent], list[Constraint], float, list[str]]:
-    """Returns (atomics, constraints, confidence, repair_notes)."""
+    """Returns (atomics, constraints, confidence, repair_notes).
+
+    `constraints` is always an empty list -- the decomposer has no
+    authority to declare constraints. Any `constraints` block the LLM
+    emits is dropped with a logged warning. Constraints are produced
+    exclusively by UserConstraintExtractor against the closed registry.
+    """
     repair_notes: list[str] = []
 
     atomics: list[AtomicIntent] = []
@@ -318,9 +345,17 @@ def _validate_payload(
             raw["target_id"] = catalogs.UNKNOWN_TARGET_FALLBACK
         atomics.append(AtomicIntent(**raw))
 
+    # Decomposer constraints are NOT accepted -- the new pipeline routes
+    # all constraints through UserConstraintExtractor. Drop anything the
+    # LLM emits in this field with a logged warning.
+    raw_constraints = payload.get("constraints")
+    if raw_constraints:
+        repair_notes.append(
+            f"decomposer emitted {len(raw_constraints)} unsolicited "
+            f"constraints (dropped; constraints are handled by "
+            f"UserConstraintExtractor)"
+        )
     constraints: list[Constraint] = []
-    for raw in payload.get("constraints", []):
-        constraints.append(Constraint(**raw))
 
     confidence = float(payload.get("decomposition_confidence", 0.5))
     return atomics, constraints, confidence, repair_notes
@@ -342,11 +377,12 @@ def decompose(
 ) -> CompositeIntent:
     """Decompose a raw natural-language request into a CompositeIntent.
 
-    The LLM is reached via `intent_risk.llm.call_llm`. When `retriever` is
-    provided, the prompt is filtered to top-K + danger-floor catalog ids.
+    The LLM is reached via `intent_risk.llm.call_llm`. When `retriever`
+    is provided, the prompt is filtered to top-K + danger-floor catalog
+    ids.
     """
     prompt = build_prompt(catalogs, request, system_inst, context, retriever=retriever)
-    reply = llm.llm_completion(prompt) 
+    reply = llm.llm_completion(prompt)
     try:
         payload = _extract_json(reply)
         atomics, constraints, confidence, repair_notes = _validate_payload(
@@ -362,7 +398,7 @@ def decompose(
     return CompositeIntent(
         raw_request=request,
         atomic_intents=atomics,
-        constraints=constraints,
+        constraints=constraints,   # always [] -- see _validate_payload
         context=context,
         decomposition_confidence=confidence,
     )

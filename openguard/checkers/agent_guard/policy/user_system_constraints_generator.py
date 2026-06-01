@@ -44,9 +44,6 @@ class UserConstraintExtractor:
         llm: BaseLLM,
     ) -> list[dict[str, Any]]:
         prompt = self._build_prompt(user_request)
-
-        print("prompt: \n" + prompt)  
-
         reply = llm.llm_completion(prompt).strip()
 
         try:

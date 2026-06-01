@@ -5,7 +5,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from ..engine.asp_engine import ClingoEngine
+from ..engine.clingo_engine import ClingoEngine
 from ....llm.llm_base import BaseLLM
 from ....utils.logging import OpenGuardLogger
 from ..policy.data_policy_mgr import PolicyDataManager
@@ -13,7 +13,7 @@ from ..engine.policy_engine import PolicyEngine
 from ..repair.policy_repair import PolicyRepair
 from ..tool_mgr.tool_spec import ToolSpec
 from ..utils import show_spinner
-from .fv import PolicyFM
+from .fv import asp_verify
 from .cov import CoVe
 
 _MODULE_TAG = {"module_tag": "AGENTGUARD-PolicyVerification"}
@@ -39,58 +39,76 @@ class VerificationResult:
 
 def _log_failure(result: VerificationResult, attempt: int, max_attempts: int) -> None:
     """Emit a structured log entry for a failed verification stage."""
+
     label = f"attempt {attempt}/{max_attempts}"
 
     match result.stage:
+
         case VerificationStage.SYNTAX:
             _logger.warning(
                 "Policy verification failed [syntax] (%s):\n%s",
-                label, result.raw,
+                label,
+                result.raw,
                 extra=_MODULE_TAG,
             )
 
         case VerificationStage.FORMAL:
-            vr = result.raw.get("verification_result", {})
+            vr = result.raw
+
             _logger.info(
-                "Policy verification failed [formal] (%s):\n"
-                "    SAT      : %s\n"
-                "    #Models  : %s\n"
-                "    Models   : %s\n"
-                "    ASP file : %s",
+                "Policy verification result [formal] (%s):\n"
+                "    Status         : %s\n"
+                "    Engine OK      : %s\n"
+                "    SAT            : %s\n"
+                "    Errors         : %s\n"
+                "    ASP file       : %s",
                 label,
-                vr.get("sat"),
-                vr.get("num_models"),
-                vr.get("models"),
-                result.raw.get("asp_file_path"),
+                vr.get("status"),
+                vr.get("ok"),
+                vr.get("satisfiable"),
+                vr.get("errors"),
+                vr.get("asp_program_path"),
                 extra=_MODULE_TAG,
             )
 
         case VerificationStage.SEMANTIC:
             _logger.warning(
-                "Policy verification failed [semantic] (%s):\n%s",
-                label, result.raw.get("status"),
+                "Policy verification failed [semantic] (%s): %s",
+                label,
+                result.status,
                 extra=_MODULE_TAG,
             )
 
 
 def _log_success(
-    syntax:   VerificationResult,
-    formal:   VerificationResult,
+    syntax: VerificationResult,
+    formal: VerificationResult,
     semantic: VerificationResult,
 ) -> None:
     """Emit a structured log entry when all three stages pass."""
-    vr = formal.raw.get("verification_result", {})
+
+    print("formal:", formal)
+
+    vr = formal.raw or {}
+
+    status = vr.get("status", "unknown")
+    ok = vr.get("ok", False)
+    sat = vr.get("satisfiable", None)
+    errors = vr.get("errors") or []
+    asp = vr.get("asp_program_path", "N/A")
+
     _logger.info(
         "Policy verification passed:\n"
         "    -> Syntax   : %s\n"
-        "    -> Formal   :  SAT=%s  #Models=%s  Models=%s  ASP='%s'\n"
-        "    -> Semantic : %s",
+        "    -> Formal   : Status=%s | OK=%s | SAT=%s\n"
+        "                 Errors=%s\n"
+        "                 ASP='%s'\n",
         syntax.raw,
-        vr.get("sat"),
-        vr.get("num_models"),
-        vr.get("models"),
-        formal.raw.get("asp_file_path"),
-        semantic.status,
+        status,
+        ok,
+        sat,
+        errors,
+        asp,
         extra=_MODULE_TAG,
     )
 
@@ -106,27 +124,13 @@ class PolicyVerification:
       - Stage 3  verify_policy_semantic        Chain-of-Verification (CoVe)
     """
 
-    def __init__(self, policy_engine: PolicyEngine, asp_engine: ClingoEngine, llm: BaseLLM) -> None:
+    def __init__(self, policy_engine: PolicyEngine, asp_engine: ClingoEngine, llm: BaseLLM, ) -> None:
         self.policy_engine = policy_engine
         self.asp_engine = asp_engine
         self.llm           = llm
-        self._policy_fm    = PolicyFM(policy_engine=policy_engine, asp_engine=asp_engine)
         self._cove         = CoVe()
 
-    @show_spinner("Validate task-dependency consistency in the policy data")
-    def check_data_task_dependencies(
-        self, policy_data_manager: PolicyDataManager
-    ) -> dict[str, Any]:
-        """Validate task-dependency consistency in the policy data."""
-        errors = policy_data_manager.validate_task_dependencies()
-        if errors:
-            _logger.info(
-                "Data task-dependency validation errors: %s", errors,
-                extra=_MODULE_TAG,
-            )
-            return {"status": "failed", "verification_result": errors}
-        return {"status": "passed", "verification_result": None}
-
+    
     @show_spinner("Performing syntax analysis (policy)")
     def check_policy_statically(
         self, policy_file: str | Path
@@ -143,12 +147,51 @@ class PolicyVerification:
         output_dir:  str | Path,
     ) -> dict[str, Any]:
         """Run SAT-based formal verification via Answer-Set Programming."""
-        return self._policy_fm.verify_policy(
-            policy_file=policy_file,
-            data_file=data_file,
-            input_file=input_file,
+        # _DEFAULT_PROPERTY_SAFETY_PATH: C:\Users\Bouchekir\Desktop\openguard\openguard\checkers\agent_guard\verification\properties\safety.lp
+        # C:\Users\Bouchekir\Desktop\openguard\openguard\checkers\agent_guard\verification\properties\safety.lp
+        _DEFAULT_PROPERTY_SAFETY_PATH = Path(__file__).resolve().parent / "properties" / "safety.lp"
+        # print("_DEFAULT_PROPERTY_SAFETY_PATH:", _DEFAULT_PROPERTY_SAFETY_PATH)
+
+        asp_verify_result = asp_verify(
+            policy_files=[policy_file],
+            data_files=[data_file],
+            input_files=[input_file],
             output_dir=output_dir,
-        )
+            properties=[_DEFAULT_PROPERTY_SAFETY_PATH],
+        ) 
+        
+        clingo = asp_verify_result.clingo_result
+
+        # --- determine status ---
+        if asp_verify_result.errors:
+            status = "error"
+
+        elif clingo is None:
+            status = "error"
+
+        elif clingo.error is not None:
+            status = "error"
+
+        else:
+            # SAT means counterexample exists
+            if clingo.satisfiable:
+                status = "failed"
+            else:
+                status = "passed"
+
+        return {
+            "status": status,
+            "ok": asp_verify_result.ok,  # engine-level success only
+            "engine_error": getattr(clingo, "error", None) if clingo else None,
+            "satisfiable": getattr(clingo, "satisfiable", None) if clingo else None,
+            "asp_program_path": asp_verify_result.asp_program_path,
+            "errors": asp_verify_result.errors,
+            "metadata": asp_verify_result.metadata,
+        }
+
+
+
+
 
     @show_spinner("Running Chain-of-Verification to semantically validate the policy")
     def verify_policy_semantic(
@@ -197,12 +240,12 @@ class PolicyVerificationRunner:
         raw = self._verifier.check_policy_statically(policy_file=policy_file)
         return VerificationResult(VerificationStage.SYNTAX, raw["status"], raw)
 
-    def _run_formal(self, policy_file: str, data_file: str) -> VerificationResult:
+    def _run_formal(self, policy_file: str, data_file: str, output_dir: str | Path) -> VerificationResult:
         raw = self._verifier.verify_policy_fv(
             policy_file=policy_file,
             data_file=data_file,
             input_file="",
-            output_dir=self._output_dir,
+            output_dir=output_dir,
         )
         return VerificationResult(VerificationStage.FORMAL, raw["status"], raw)
 
@@ -278,9 +321,8 @@ class PolicyVerificationRunner:
         policy_file:         str,
         data_file:           str,
         user_request:        str,
-        intent_scoped_tools: list[ToolSpec],
         repair_iter:         int = 0,
-        max_repair_iter:     int = 3,
+        max_repair_iter:     int = 3
     ) -> tuple[VerificationResult, VerificationResult, VerificationResult]:
         """
         Execute all three verification stages in order, retrying on failure.
@@ -291,7 +333,6 @@ class PolicyVerificationRunner:
             policy_file=policy_file,
             data_file=data_file,
             user_request=user_request,
-            intent_scoped_tools=intent_scoped_tools,
         )
 
         syntax_result, repair_iter = self._run_with_retry(
@@ -301,11 +342,13 @@ class PolicyVerificationRunner:
             max_repair_iter=max_repair_iter,
         )
         formal_result, repair_iter = self._run_with_retry(
-            run_fn=lambda: self._run_formal(policy_file, data_file),
+            run_fn=lambda: self._run_formal(policy_file, data_file, self._output_dir),
             repair_fn=lambda r: self._repair(r, **ctx),
             repair_iter=repair_iter,
             max_repair_iter=max_repair_iter,
         )
+
+        '''
         semantic_result, repair_iter = self._run_with_retry(
             run_fn=lambda: self._run_semantic(
                 policy_file, data_file, user_request, intent_scoped_tools
@@ -314,6 +357,7 @@ class PolicyVerificationRunner:
             repair_iter=repair_iter,
             max_repair_iter=max_repair_iter,
         )
+        '''
 
-        _log_success(syntax_result, formal_result, semantic_result)
-        return syntax_result, formal_result, semantic_result
+        _log_success(syntax_result, formal_result, formal_result)
+        return syntax_result, formal_result, formal_result

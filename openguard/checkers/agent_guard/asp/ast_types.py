@@ -196,7 +196,25 @@ class Expression:
     is_some_declaration: bool = False
     iterator_var: Optional[str] = None
     iterator_collection: Optional[Term] = None
-    
+    # For `some k, v in coll` (internal.member_3), both the key var and
+    # the value var are captured. `iterator_var` holds the value var
+    # (the legacy single-variable form) and `iterator_key_var` holds the
+    # key var. `iterator_val_var` is an alias for `iterator_var` for
+    # readability at call sites.
+    iterator_key_var: Optional[str] = None
+    iterator_val_var: Optional[str] = None
+
+    # Special handling for `every` quantifiers.
+    # OPA's parsed JSON shape for `every k, v in coll { body }` puts the
+    # quantifier on `terms` as a dict with keys: `body`, `domain`,
+    # `key`, `value`. When detected we populate these fields so the
+    # translator can lower the quantifier to negation-as-failure.
+    is_every: bool = False
+    every_key_var: Optional[str] = None
+    every_val_var: Optional[str] = None
+    every_collection: Optional[Term] = None
+    every_body: List['Expression'] = field(default_factory=list)
+
     @classmethod
     def from_dict(cls, data: Dict, index: int = 0) -> 'Expression':
         expr = cls(
@@ -204,64 +222,152 @@ class Expression:
             index=index,
             location=Location.from_dict(data.get("location"))
         )
-        
+
         # Parse terms
         terms_data = data.get("terms", [])
-        
+
         # Handle 'symbols' wrapper for 'some' declarations
         if isinstance(terms_data, dict) and "symbols" in terms_data:
             expr._parse_some_declaration(terms_data["symbols"])
+        elif (
+            isinstance(terms_data, dict)
+            and "domain" in terms_data
+            and "body" in terms_data
+        ):
+            # `every` quantifier shape: { domain, key, value, body }.
+            expr._parse_every_declaration(terms_data)
         else:
             if isinstance(terms_data, dict):
                 terms_data = [terms_data]
-            
-            expr.terms = [Term.from_dict(t) if isinstance(t, dict) else Term(type="unknown", value=t) 
+
+            expr.terms = [Term.from_dict(t) if isinstance(t, dict) else Term(type="unknown", value=t)
                           for t in terms_data]
-            
+
             expr._parse_operator()
-        
-        
+
+
         return expr
     
     def _parse_some_declaration(self, symbols: List[Dict]):
-        """Parse 'some x in collection' declarations"""
+        """Parse 'some x in collection' declarations.
+
+        Two shapes:
+          * internal.member_2(val_var, collection) -- `some v in coll`
+          * internal.member_3(key_var, val_var, collection)
+                  -- `some k, v in coll`
+        For member_3 BOTH the key var and the value var are captured so
+        the translator can emit a 3-arg `<coll>_field(idx, K, V)` literal
+        instead of mistakenly collapsing both to a single iterator.
+        """
         if not symbols:
             return
-        
+
         symbol = symbols[0]
         if symbol.get("type") == "call":
             call_value = symbol.get("value", [])
             if len(call_value) >= 3:
                 operator_term = Term.from_dict(call_value[0])
-                
+
                 # Check if this is internal.member_2 or internal.member_3
                 if operator_term.is_ref():
                     ref = Ref.from_term(operator_term)
-                    if (len(ref.segments) >= 2 and 
+                    if (len(ref.segments) >= 2 and
                         ref.segments[0].value == "internal" and
                         ref.segments[1].value in ["member_2", "member_3"]):
-                        
+
                         # This is a 'some' declaration
                         self.is_some_declaration = True
                         self.operator = OperatorType.SOME_IN.value
-                        
-                        # Extract iterator variable
-                        var_term = Term.from_dict(call_value[1])
-                        if var_term.is_var():
-                            self.iterator_var = var_term.value
-                        
+
+                        is_member_3 = (
+                            ref.segments[1].value == "member_3"
+                            and len(call_value) >= 4
+                        )
+
+                        if is_member_3:
+                            # member_3: (key_var, val_var, collection)
+                            key_term = Term.from_dict(call_value[1])
+                            val_term = Term.from_dict(call_value[2])
+                            coll_idx = 3
+                            if key_term.is_var():
+                                self.iterator_key_var = key_term.value
+                            if val_term.is_var():
+                                # iterator_var holds the VALUE var so
+                                # legacy single-var consumers still see
+                                # the value (the more meaningful binding).
+                                self.iterator_var = val_term.value
+                                self.iterator_val_var = val_term.value
+                        else:
+                            # member_2: (val_var, collection)
+                            var_term = Term.from_dict(call_value[1])
+                            if var_term.is_var():
+                                self.iterator_var = var_term.value
+                                self.iterator_val_var = var_term.value
+                            coll_idx = 2
+
                         # Extract collection
-                        self.iterator_collection = Term.from_dict(call_value[2])
-                        
+                        self.iterator_collection = Term.from_dict(
+                            call_value[coll_idx]
+                        )
+
                         # Store all terms for reference
                         self.terms = [Term.from_dict(t) for t in call_value]
-                        self.operands = self.terms[1:]  # var and collection
+                        self.operands = self.terms[1:]  # var(s) and collection
                         return
-        
+
         # Fallback: treat as regular terms
         self.terms = [Term.from_dict(s) for s in symbols]
         self._parse_operator()
-    
+
+    def _parse_every_declaration(self, terms_data: Dict):
+        """Parse `every k, v in coll { body }` quantifier declarations.
+
+        OPA's parsed JSON encodes `every` as a dict on the expression's
+        `terms` field with keys:
+          * `domain`  -- the collection being iterated (Term/Ref)
+          * `key`     -- the (optional) key var (Term, may be null)
+          * `value`   -- the value var (Term)
+          * `body`    -- a list of body expressions
+
+        The translator lowers this to negation-as-failure: it synthesizes
+        an auxiliary "some clause unsatisfied" predicate and puts a
+        `not <aux>` literal into the parent rule.
+        """
+        self.is_every = True
+
+        domain = terms_data.get("domain")
+        if isinstance(domain, dict):
+            self.every_collection = Term.from_dict(domain)
+
+        key = terms_data.get("key")
+        if isinstance(key, dict):
+            key_term = Term.from_dict(key)
+            if key_term.is_var():
+                self.every_key_var = str(key_term.value)
+
+        value = terms_data.get("value")
+        if isinstance(value, dict):
+            val_term = Term.from_dict(value)
+            if val_term.is_var():
+                self.every_val_var = str(val_term.value)
+
+        body = terms_data.get("body", [])
+        if isinstance(body, list):
+            self.every_body = [
+                Expression.from_dict(e, i) for i, e in enumerate(body)
+            ]
+
+    def is_every_quantifier(self) -> bool:
+        """Return True if this expression is an `every` quantifier."""
+        return self.is_every
+
+    def get_every_collection_ref(self) -> Optional[Ref]:
+        """Get the collection reference for `every` declarations."""
+        if self.is_every and self.every_collection is not None:
+            if self.every_collection.is_ref():
+                return Ref.from_term(self.every_collection)
+        return None
+
     def _parse_operator(self):
         """Extract operator and operands from terms"""
         if not self.terms:
@@ -315,9 +421,35 @@ class Expression:
         return self.is_some_declaration
     
     def get_iterator_info(self) -> Optional[Tuple[str, Term]]:
-        """Get (variable, collection) for 'some' declarations"""
+        """Get (variable, collection) for 'some' declarations.
+
+        For `some k, v in coll` the VALUE var is returned (the more
+        meaningful binding for downstream consumers). Use
+        `get_iterator_kv_info` to retrieve both key and value.
+        """
         if self.is_some_declaration and self.iterator_var and self.iterator_collection:
             return (self.iterator_var, self.iterator_collection)
+        return None
+
+    def get_iterator_kv_info(self) -> Optional[Tuple[str, str, Term]]:
+        """Get (key_var, val_var, collection) for `some k, v in coll`.
+
+        Returns None unless BOTH a key var and a value var were captured
+        (i.e. the AST used internal.member_3). Callers can use this to
+        decide whether to emit a 2-binding `<coll>_field` literal vs the
+        single-binding `<coll>_at` literal.
+        """
+        if (
+            self.is_some_declaration
+            and self.iterator_key_var
+            and self.iterator_val_var
+            and self.iterator_collection
+        ):
+            return (
+                self.iterator_key_var,
+                self.iterator_val_var,
+                self.iterator_collection,
+            )
         return None
     
     def get_collection_ref(self) -> Optional[Ref]:

@@ -16,7 +16,7 @@ from ....llm.llm_base import BaseLLM
 from ....utils.logging import OpenGuardLogger
 from .policy_generatation_pipline_base import PolicyGenerationPipelineBase
 from ..engine.policy_engine import PolicyEngine
-from ..engine.asp_engine import ClingoEngine
+from ..engine.clingo_engine import ClingoEngine
 from ..verification.policy_verification import PolicyVerification, PolicyVerificationRunner
 from ..policy.policy_mgr import PolicyManager
 from ..policy.data_policy_mgr import PolicyDataManager
@@ -85,7 +85,7 @@ class PolicyGenerationPipeline(PolicyGenerationPipelineBase):
         assert not errors, f"bundle integrity errors:\n  - " + "\n  - ".join(errors)
 
 
-
+        
 
 
 
@@ -102,19 +102,22 @@ class PolicyGenerationPipeline(PolicyGenerationPipelineBase):
 
 
         # -- Step 3: Verify (syntax -> fv -> semantic) with repair retries ------
-        '''
+        if max_repair_iter == 0 or None:
+            max_repair_iter = 3 
+        
+        repair_iter = 0 
+
         syntax_result, formal_result, semantic_result = self.verification_runner.run(
             policy_file=policy_file,
             data_file=data_file,
-            user_request=user_request,
-            intent_scoped_tools=intent_scoped_tools,
+            user_request=user_request_raw,
             repair_iter=repair_iter,
-            max_repair_iter=max_repair_iter,
+            max_repair_iter=max_repair_iter
         )
         pi_auth_asp = ""
         if(formal_result.raw.get("status", {})== "passed"):
             pi_auth_asp = formal_result.raw.get("pi_auth_asp", "")
-        '''
+        
         pi_auth_asp = ""
 
         return self.policy_manager, self.policy_data_manager, pi_auth_asp

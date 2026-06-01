@@ -16,7 +16,7 @@ from .pipline.policy_generatation_pipline_base import PolicyGenerationPipelineBa
 from ...utils.logging import OpenGuardLogger
 from .engine.opa_engine import OPAPolicyEngine
 from .engine.policy_engine import PolicyEngine
-from .engine.asp_engine import ClingoEngine
+from .engine.clingo_engine import ClingoEngine
 from .pipline.policy_generatation_pipline import PolicyGenerationPipeline
 from .tracker.tracker import ToolTracker
 from .pdp.denied_handler import DeniedHandler
@@ -694,7 +694,7 @@ class AgentGuard:
 
     def _asp_solver_callable(self, asp_text: str) -> Any:
         """Callable for ThirdPartyVerifier — pure, no state mutation."""
-        return self.asp_engine.solve(program=asp_text)
+        return self.asp_engine.solve(asp_program=asp_text)
     
 
     @staticmethod
