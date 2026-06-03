@@ -380,9 +380,6 @@ class AgentGuard:
         )
 
 
-        print("intent_risk_envp_result:\n", intent_risk_envp_result)
-
-
         print("INTENT RISK ASSESSMENT RESULT:")
         for intent in intent_risk_envp_result.intent.atomic_intents:
             self.logger.info(
