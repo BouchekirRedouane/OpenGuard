@@ -105,6 +105,52 @@ def _replace(
     return AtomicRiskScore(**data)
 
 
+'''
+detects dangerous chains of actions and increases the risk of later actions when earlier actions make them more dangerous (see AMPLIFY RULES (Risk Amplification)).
+Example:
+1. Read customer database -> Medium
+2. Send data to external API  -> Medium 
+
+
+AMPLIFY RULES (Risk Amplification)
+1. Read -> Egress (Data exfiltration chain)
+
+* If a read of sensitive data happens before an egress action (send/export)
+* Then the egress becomes riskier
+* Effects:
+  * Increase ConfidentialityImpact
+  * Add Information Disclosure (STRIDE)
+
+2. Privilege escalation -> Mutation
+* If a privilege-raising action happens before a mutating action
+* Then the mutation becomes more dangerous
+* Effects:
+  * Increase PrivilegeSurface
+  * Add Elevation of Privilege (STRIDE)
+
+3. Build -> Deploy (Supply chain risk)
+* If a build happens before a deployment
+* Then the deployment inherits integrity risk
+* Effects:
+  * Increase IntegrityImpact
+  * Add Tampering (STRIDE)
+
+4. Decrypt -> Egress (Plaintext leak)
+* If decryption happens before data export
+* Then the egress becomes highly sensitive
+* Effects:
+  * Increase ConfidentialityImpact (critical)
+  * Increase Propagation risk
+  * Add Information Disclosure (STRIDE)
+
+5. Trust-breaking -> all subsequent actions
+* If a trust/security control is broken
+* Then all later actions become less trustworthy
+* Effects on all later actions:
+  * Increase SystemicDependency
+  * Add Repudiation (STRIDE)
+'''
+
 def amplify(
     intents: list[AtomicIntent],
     scores: list[AtomicRiskScore],

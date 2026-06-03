@@ -73,6 +73,11 @@ def _pair_bonus(a_weight: float, b_weight: float) -> float:
     return min(0.6, ((a_weight - 2.0) * (b_weight - 2.0)) * 0.1 + 0.2)
 
 
+
+"""
+looks for combinations of risks that are dangerous together and adds extra risk points when they occur simultaneously.
+Simply Find dangerous risk combinations and add extra points because those combinations are more hazardous than a simple average would suggest.
+"""
 def _collect_synergy_bonus(
     ar: ActionRisk,
     asr_eff: dict[str, float],
@@ -124,6 +129,10 @@ def _compose(
 def score_atomic(intent: AtomicIntent, catalogs: Catalogs) -> AtomicRiskScore:
     """Resolve catalog entries and compute the atomic risk score with
     action-aware projection."""
+
+
+    # print(f"Scoring intent {intent.id} with action {intent.action_id}, domain {intent.domain_id}, target {intent.target_id}")
+    
     action = catalogs.action(intent.action_id)
     domain = catalogs.domain(intent.domain_id)
     target = catalogs.target(intent.target_id)
@@ -131,12 +140,16 @@ def score_atomic(intent: AtomicIntent, catalogs: Catalogs) -> AtomicRiskScore:
     ar, asr, sr = action.AR, domain.ASR, target.SR
 
     effective_asr = project_asr(asr, ar)
+    # print(f"Raw ASR: {asr}, Effective ASR after projection: {effective_asr}")
+
     ar_max = float(ar.max_weight())
     asr_eff_max = max(effective_asr.values()) if effective_asr else 0.0
     sr_max = float(sr.max_weight())
 
     bonus, synergy_notes = _collect_synergy_bonus(ar, effective_asr, sr)
+
     composite = _compose(ar_max, asr_eff_max, sr_max, bonus)
+    
     composite_level = _score_to_level(composite)
 
     rationale_parts = [

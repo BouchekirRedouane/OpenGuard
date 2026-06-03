@@ -24,16 +24,7 @@ logger = logging.getLogger(__name__)
 
 
 class IntentRiskPipeline:
-    """Long-lived pipeline: load catalogs and retriever once, reuse across requests.
-
-    By default the pipeline builds a CatalogRetriever (embedding-based
-    top-K filter) so each decompose() call only sends a relevant slice of
-    the catalogs to the LLM. If `sentence-transformers` is not installed
-    the retriever is silently disabled and full catalogs are sent.
-
-    Disable retrieval with `use_retrieval=False`, or inject a custom
-    retriever via `retriever=...`.
-    """
+    
     _retriever: CatalogRetriever | None 
 
     def __init__(
@@ -49,7 +40,10 @@ class IntentRiskPipeline:
         relevance_k_targets: int = 3,
     ) -> None:
         self._catalogs = catalogs or load_catalogs(catalog_dir)
-        if retriever is None and use_retrieval:
+        self.use_retrieval = use_retrieval
+        self.use_relevance = use_relevance
+
+        if retriever is None and (use_retrieval or use_relevance):
             try:
                 from .embeddings import CatalogRetriever
 
@@ -76,10 +70,19 @@ class IntentRiskPipeline:
     def retriever(self) -> CatalogRetriever | None: 
         return self._retriever
 
+
     def assess(self, request: str, system_inst: str, context: Context, llm: BaseLLM ) -> IntentRiskAssessmentResult:
-        composite = decompose(
-            request, system_inst, context, catalogs=self._catalogs, retriever=self._retriever, llm=llm # type: ignore
-        )
+        
+        if self.use_retrieval: 
+            composite = decompose(
+                request, system_inst, context, catalogs=self._catalogs, retriever=self.retriever, llm=llm    
+            )
+    
+        else:
+            composite = decompose(
+                request, system_inst, context, catalogs=self._catalogs, retriever=None, llm=llm    
+            )
+        
         return self.assess_composite(composite)
 
     def assess_composite(self, composite: CompositeIntent) -> IntentRiskAssessmentResult:

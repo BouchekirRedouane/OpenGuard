@@ -143,7 +143,6 @@ def build_prompt(
     enums are filtered to the top-K + danger-floor ids the retriever
     returns. This typically cuts prompt size by ~60-70%.
     """
-    '''
     if retriever is not None:
         action_ids, domain_ids, target_ids = retriever.retrieve(request)
         action_set = set(action_ids)
@@ -168,15 +167,13 @@ def build_prompt(
             f"AMBIGUOUS_SCOPE -- both are always available.)\n"
         )
     else:
-    '''
-
-    action_ids = list(catalogs.all_action_ids)
-    domain_ids = list(catalogs.all_domain_ids)
-    target_ids = list(catalogs.all_target_ids)
-    action_summary = catalogs.action_index_summary()
-    domain_summary = catalogs.domain_index_summary()
-    target_summary = catalogs.target_index_summary()
-    retrieval_note = ""
+        action_ids = list(catalogs.all_action_ids)
+        domain_ids = list(catalogs.all_domain_ids)
+        target_ids = list(catalogs.all_target_ids)
+        action_summary = catalogs.action_index_summary()
+        domain_summary = catalogs.domain_index_summary()
+        target_summary = catalogs.target_index_summary()
+        retrieval_note = ""
 
     schema_text = json.dumps(
         _response_schema(action_ids, domain_ids, target_ids), indent=2
@@ -274,17 +271,17 @@ def build_prompt(
         + "\n\nUser request:\n"
         + request.strip()
         + "\n\nThe agent receives the following SYSTEM INSTRUCTIONS. They "
-          "are background context for the agent's behavior. They are NOT "
-          "policy constraints and MUST NOT show up in your output:\n"
+        "are background context for the agent's behavior. They are NOT "
+        "policy constraints and MUST NOT show up in your output:\n"
         + system_inst
         + "\n\nRESPONSE FORMAT\n"
         + "Reply with ONLY a single JSON object matching the schema "
-          "below. No prose, no markdown fences, no commentary before or "
-          "after. The object has EXACTLY two top-level keys: "
-          "`atomic_intents` and `decomposition_confidence`. Do NOT add "
-          "any other top-level keys (no `constraints`, no `notes`, no "
-          "`metadata`, no anything else). Every action_id, domain_id, "
-          "and target_id MUST be one of the enum values.\n\n"
+        "below. No prose, no markdown fences, no commentary before or "
+        "after. The object has EXACTLY two top-level keys: "
+        "`atomic_intents` and `decomposition_confidence`. Do NOT add "
+        "any other top-level keys (no `constraints`, no `notes`, no "
+        "`metadata`, no anything else). Every action_id, domain_id, "
+        "and target_id MUST be one of the enum values.\n\n"
         + schema_text
     )
 
@@ -398,7 +395,7 @@ def decompose(
     return CompositeIntent(
         raw_request=request,
         atomic_intents=atomics,
-        constraints=constraints,   # always [] -- see _validate_payload
+        constraints=constraints,   
         context=context,
         decomposition_confidence=confidence,
     )

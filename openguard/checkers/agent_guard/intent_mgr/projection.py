@@ -56,7 +56,12 @@ _ALWAYS_ON_FLOOR: dict[str, float] = {
     "SystemicDependency": 0.25,
 }
 
-
+"""
+determines which asset-risk dimensions are relevant to a specific action, and how strongly that action can affect each one 
+(from 0 = not at all to 1 = fully).
+"Read a file" → strongly affects Confidentiality, barely or not at all Integrity and Availability.
+"Delete a database" → strongly affects Integrity, Availability, and Recoverability.
+"""
 def action_dimension_weights(ar: ActionRisk) -> dict[str, float]:
     """Per-ASR-dimension weight in [0, 1] for this action's projection."""
     weights: dict[str, float] = {d: 0.0 for d in ALL_ASR_DIMS}

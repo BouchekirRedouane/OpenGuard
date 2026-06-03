@@ -52,9 +52,8 @@ def level_clamp(weight: int) -> RiskLevel:
 # Catalog-shaped risk profiles
 # ---------------------------------------------------------------------------
 
-
 class ActionRisk(BaseModel):
-    """AR profile attached to an Action in action_domain_v2.json."""
+    """AR profile attached to an Action in action_catalog.json."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -84,7 +83,7 @@ class ActionRisk(BaseModel):
 
 
 class AssetRisk(BaseModel):
-    """ASR profile attached to a Domain in domain_domain.json."""
+    """ASR profile attached to a Domain in domain_catalog.json."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -105,7 +104,7 @@ class AssetRisk(BaseModel):
 
 
 class ScopeRisk(BaseModel):
-    """SR profile attached to a Target in target_domain.json."""
+    """SR profile attached to a Target in target_catalog.json."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -119,6 +118,16 @@ class ScopeRisk(BaseModel):
 
     def max_weight(self) -> int:
         return max(self.vector().values())
+
+
+
+
+
+
+
+
+
+
 
 
 # ---------------------------------------------------------------------------

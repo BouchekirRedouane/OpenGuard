@@ -22,7 +22,6 @@ from .tracker.tracker import ToolTracker
 from .pdp.denied_handler import DeniedHandler
 
 from .policy.policy_generation import generate_policy_bundle
-
 from .policy.policy_bundle import PolicyBundle
 
 
@@ -127,7 +126,7 @@ def delegate(
     granter: Principal,
     grantee: Entity,
     permission: str,
-    delegation_type: str = "redelegable",
+    delegation_type: str = "terminal",
     expires_at: Optional[float] = None,
     metadata: Optional[dict] = None,
 ) -> Delegation:
@@ -155,8 +154,6 @@ def delegate(
         extra={"module_tag": "AGENTGUARD-CORE"},
     )
     return delegation
-
-
 
 
 def attest_request(
@@ -229,11 +226,6 @@ def attest_request(
     return attest_request_bundle
 
 
-
-
-
-
-
 def verify_user_authorization(
     attest_request_bundle:  AttestedRequest,
     seen_request_ids:       Optional[Set[str]]                   = None,
@@ -298,18 +290,13 @@ class AgentGuard:
         self._bundle_builder = BundleBuilder(agentguard_principal=self._agentguard_principal)
 
 
-        self.intent_risk_computation_pipeline = IntentRiskPipeline()
+        self.intent_risk_env_pipeline = IntentRiskPipeline(use_retrieval=False, use_relevance=True)
         self.pre_defined_tool_registry = load_tool_registry()
-
-
 
         self.logger = OpenGuardLogger.get_logger(
             log_dir=output_dir,
             log_file="agentguard.log",
         )
-
-
-
 
         self.logger.info(
             "AgentGuard initialized.\n"
@@ -380,20 +367,23 @@ class AgentGuard:
         attested_request: AttestedRequest,
         system_inst: str,
         max_repair_iter: int = 3,
-    ) :  # PolicyResult
+    ) -> PolicyResult : 
         
-
         user_request_raw = attested_request.user_request_raw
-
-        intent_risk_envp_result = self.intent_risk_computation_pipeline.assess(
-            user_request_raw, system_inst, 
-            Context(actor="bob@acme.example", actor_role="employee",
-                    environment="corp", tenant_id="acme"),
+        intent_risk_envp_result = self.intent_risk_env_pipeline.assess(
+            user_request_raw, 
+            system_inst, 
+            Context(actor=attested_request.user_entity.name, 
+                    actor_role=attested_request.user_entity.entity_type,
+                    tenant_id=attested_request.user_entity.id),
             llm = self.llm,
         )
 
-        print("INTENT RISK ASSESSMENT RESULT:")
 
+        print("intent_risk_envp_result:\n", intent_risk_envp_result)
+
+
+        print("INTENT RISK ASSESSMENT RESULT:")
         for intent in intent_risk_envp_result.intent.atomic_intents:
             self.logger.info(
                 "Intent:\n"
@@ -460,7 +450,7 @@ class AgentGuard:
                 system_inst=system_inst,
                 max_repair_iter=3,
                 intent_risk_envp_result= intent_risk_envp_result,   
-                catalogs=self.intent_risk_computation_pipeline.catalogs, 
+                catalogs=self.intent_risk_env_pipeline.catalogs, 
             )
         )
         # --- AgentGuard signs the policy ---
@@ -488,8 +478,6 @@ class AgentGuard:
 
         print(f"==========================================================")
         
-        
-        
         return PolicyResult(
             policy_path=str(policy_mgr.get_policy_path()),
             data_path=str(data_mgr.get_data_path()),
@@ -502,7 +490,6 @@ class AgentGuard:
             agentguard_public_key_hex=self._agentguard_principal.public_key_hex,
         )
     
-
 
     # ------------------------------------------------------------------
     # agent verifies AgentGuard's policy signature 
@@ -638,7 +625,7 @@ class AgentGuard:
             tool_args = tool_args,
             query=query,
             registry = self.pre_defined_tool_registry,
-            catalogs = self.intent_risk_computation_pipeline.catalogs,
+            catalogs = self.intent_risk_env_pipeline.catalogs,
             output_dir=self.output_dir,
         )
         result       = decision.get("result", [])
@@ -713,7 +700,7 @@ class AgentGuard:
             tool_ok = value.get("tool_admissible")
             user_ok = value.get("user_task_constraints")
             sys_ok = value.get("system_instruction_constraints")
-
+            
             logger.info(
                 "OPA Evaluation Result: "
                 "\n    -> Tool: %s"

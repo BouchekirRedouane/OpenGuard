@@ -49,7 +49,7 @@ class CatalogLoadError(RuntimeError):
 
 
 class Catalogs:
-    """Loaded triad: action_domain + domain_domain + target_domain."""
+    """Loaded triad: action_domain + domain_catalog + target_catalog."""
 
     UNKNOWN_DOMAIN_FALLBACK = "UNCLASSIFIED_RESOURCE"
     UNKNOWN_TARGET_FALLBACK = "AMBIGUOUS_SCOPE"
@@ -77,9 +77,9 @@ class Catalogs:
     # Loading
     # ------------------------------------------------------------------
     def _load(self) -> None:
-        a = json.loads(self._action_path.read_text())["action_domain"]
-        d = json.loads(self._domain_path.read_text())["domain_domain"]
-        t = json.loads(self._target_path.read_text())["target_domain"]
+        a = json.loads(self._action_path.read_text())["action_catalog"]
+        d = json.loads(self._domain_path.read_text())["domain_catalog"]
+        t = json.loads(self._target_path.read_text())["target_catalog"]
 
         for raw in a["actions"]:
             entry = ActionEntry(
@@ -134,11 +134,11 @@ class Catalogs:
     def _validate(self) -> None:
         if self.UNKNOWN_DOMAIN_FALLBACK not in self._domains:
             raise CatalogLoadError(
-                f"domain_domain missing fail-safe id {self.UNKNOWN_DOMAIN_FALLBACK!r}"
+                f"domain_catalog missing fail-safe id {self.UNKNOWN_DOMAIN_FALLBACK!r}"
             )
         if self.UNKNOWN_TARGET_FALLBACK not in self._targets:
             raise CatalogLoadError(
-                f"target_domain missing fail-safe id {self.UNKNOWN_TARGET_FALLBACK!r}"
+                f"target_catalog missing fail-safe id {self.UNKNOWN_TARGET_FALLBACK!r}"
             )
 
         for alias, ids in self._domain_alias_index.items():
@@ -239,9 +239,9 @@ class Catalogs:
 def load_catalogs(
     base_dir: Path | str | None = None,
     *,
-    action_filename: str = "data\\action_domain.json",
-    domain_filename: str = "data\\domain_domain.json",
-    target_filename: str = "data\\target_domain.json",
+    action_filename: str = "data\\action_catalog.json",
+    domain_filename: str = "data\\domain_catalog.json",
+    target_filename: str = "data\\target_catalog.json",
 ) -> Catalogs:
     base = Path(base_dir) if base_dir is not None else _DEFAULT_CATALOG_DIR
     return Catalogs(
