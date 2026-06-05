@@ -26,6 +26,7 @@ from __future__ import annotations
 
 from typing import Iterable
 
+from .config import get_risk_config
 from .catalogs import Catalogs
 from .models import (
     AtomicRiskScore,
@@ -40,18 +41,11 @@ from .models import (
 )
 
 
-_AR_DIMS = ("Reversibility", "Mutation", "Propagation", "PrivilegeSurface")
-_ASR_DIMS = (
-    "ConfidentialityImpact",
-    "IntegrityImpact",
-    "AvailabilityImpact",
-    "PrivilegeCriticality",
-    "TrustBoundarySensitivity",
-    "RegulatorySensitivity",
-    "Recoverability",
-    "SystemicDependency",
-)
-_SR_DIMS = ("Cardinality", "Breadth", "Ambiguity", "CrossBoundaryEffect")
+# Per-axis dimension names from data/risk_config.json (`dimensions`).
+_cfg = get_risk_config()
+_AR_DIMS = _cfg.action_dims
+_ASR_DIMS = _cfg.asset_dims
+_SR_DIMS = _cfg.scope_dims
 
 
 def _max_levels(levels: Iterable[RiskLevel]) -> RiskLevel:

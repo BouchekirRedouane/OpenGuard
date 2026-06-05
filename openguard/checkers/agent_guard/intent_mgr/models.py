@@ -12,32 +12,26 @@ against the canonical level set.
 """
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from .config import get_risk_config
 
+
+# The ordinal risk vocabulary is a STATIC type (pydantic validates catalog
+# fields against it), so it stays here -- but the numeric weights, STRIDE
+# tags and the user-facing breakdown keys are loaded from data/risk_config.json
+# so they can be retuned without editing code. The loader is validated to keep
+# these in lock-step (see the assertions at the bottom of this module).
 RiskLevel = Literal["none", "low", "medium", "high", "critical"]
 
-RISK_WEIGHTS: dict[str, int] = {
-    "none": 0,
-    "low": 1,
-    "medium": 2,
-    "high": 3,
-    "critical": 4,
-}
-WEIGHT_TO_LEVEL: dict[int, RiskLevel] = {v: k for k, v in RISK_WEIGHTS.items()}  # type: ignore[misc]
+_CFG = get_risk_config()
 
-STRIDE_TAGS = frozenset(
-    {
-        "Spoofing",
-        "Tampering",
-        "Repudiation",
-        "Information Disclosure",
-        "Denial of Service",
-        "Elevation of Privilege",
-    }
-)
+RISK_WEIGHTS: dict[str, int] = _CFG.risk_weights
+WEIGHT_TO_LEVEL: dict[int, RiskLevel] = _CFG.weight_to_level  # type: ignore[assignment]
+
+STRIDE_TAGS = _CFG.stride_tags
 
 
 def level_max(*levels: RiskLevel) -> RiskLevel:
@@ -260,16 +254,8 @@ class AtomicRiskScore(BaseModel):
     amplification_notes: tuple[str, ...] = Field(default_factory=tuple)
 
 
-# User-facing dimensions of the per-dimension envelope.
-PER_DIMENSION_KEYS: tuple[str, ...] = (
-    "Confidentiality",
-    "Integrity",
-    "Availability",
-    "Privilege",
-    "Recovery",
-    "Boundary",
-    "Compliance",
-)
+# User-facing dimensions of the per-dimension envelope (from risk_config.json).
+PER_DIMENSION_KEYS: tuple[str, ...] = _CFG.envelope_breakdown
 
 
 class RiskEnvelope(BaseModel):
@@ -351,3 +337,36 @@ class IntentRiskAssessmentResult(BaseModel):
     intent: CompositeIntent
     envelope: RiskEnvelope
     relevant_sets_by_atomic: dict[str, RelevantSets] = Field(default_factory=dict)
+
+
+# ---------------------------------------------------------------------------
+# Config <-> schema lock-step validation
+# ---------------------------------------------------------------------------
+# Guarantees risk_config.json cannot drift from the typed schema these models
+# enforce. Runs at import time; a mismatch fails fast with a clear message
+# rather than producing silently wrong risk scores.
+
+def _validate_config_against_schema() -> None:
+    cfg_levels = _CFG.levels
+    literal_levels = get_args(RiskLevel)
+    if cfg_levels != literal_levels:
+        raise ValueError(
+            "risk_config.json risk_scale.levels "
+            f"{list(cfg_levels)} != models.RiskLevel {list(literal_levels)}; "
+            "changing the level vocabulary requires editing both."
+        )
+
+    expected = {
+        "action_risk": (set(_CFG.action_dims), set(ActionRisk.model_fields) - {"STRIDE_tags"}),
+        "asset_risk": (set(_CFG.asset_dims), set(AssetRisk.model_fields)),
+        "scope_risk": (set(_CFG.scope_dims), set(ScopeRisk.model_fields)),
+    }
+    for axis, (cfg_dims, model_dims) in expected.items():
+        if cfg_dims != model_dims:
+            raise ValueError(
+                f"risk_config.json dimensions.{axis} {sorted(cfg_dims)} does not "
+                f"match the {axis} model fields {sorted(model_dims)}."
+            )
+
+
+_validate_config_against_schema()

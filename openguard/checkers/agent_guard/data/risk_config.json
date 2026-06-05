@@ -1,0 +1,197 @@
+{
+  "_README": "AgentGuard risk-engine configuration. EVERY tunable input that used to be hardcoded in the Python source now lives here so it can be customized WITHOUT editing code. This file is loaded once at import time by intent_mgr/config.py (RiskConfig) and validated against the catalogs and the canonical risk scale. Keys beginning with an underscore (_doc, _README, _impact) are documentation only and are ignored by the loader. Editing any value changes runtime risk scoring; read each section's _doc and _impact before changing it. After editing, run the loader's self-validation (import the package, or `python -c 'from openguard.checkers.agent_guard.intent_mgr.config import get_risk_config; get_risk_config()'`); validation errors point at the offending key.",
+  "version": "1.0",
+
+  "risk_scale": {
+    "_doc": "The single canonical ordinal scale shared by every risk axis (Action / Asset / Scope / Context). All dimensions are MONOTONIC: a higher numeric weight ALWAYS means higher risk. `levels` is the controlled vocabulary; `numeric_weights` maps each level to its ordinal value used in all arithmetic (means, maxima, projections, synergy bonuses).",
+    "_impact": "`levels` MUST stay exactly these five strings in this order: the Python type `RiskLevel` is a static Literal of the same five values and pydantic validates every catalog field against it. Changing the level names or count requires a code change to models.RiskLevel and is intentionally out of scope for data-only customization; the loader will reject a mismatch. `numeric_weights` MAY be retuned (e.g. to make the gap between high and critical larger) as long as every level keeps a distinct, increasing integer and they stay within [0, 4] (the projection/clamp math assumes a 0..4 range).",
+    "levels": ["none", "low", "medium", "high", "critical"],
+    "numeric_weights": { "none": 0, "low": 1, "medium": 2, "high": 3, "critical": 4 }
+  },
+
+  "dimensions": {
+    "_doc": "The named dimensions of each risk axis, in the order they are serialized into the Rego data.json caps. These MUST match the field names of the pydantic models ActionRisk / AssetRisk / ScopeRisk in intent_mgr/models.py (the loader validates this). They are listed here so downstream serialization order and per-axis cap computation are configurable in one place instead of being duplicated across envelope.py, projection.py and policy_generation.py.",
+    "_impact": "Removing or renaming a dimension here WITHOUT changing the corresponding pydantic model field will fail validation at load time. Reordering changes only the serialization order in the generated data.json (cosmetic). `envelope_breakdown` is the user-facing CIA+ summary and is decoupled from the raw axes; its keys are produced by envelope._per_dimension and may be relabeled there.",
+    "action_risk": ["Reversibility", "Mutation", "Propagation", "PrivilegeSurface"],
+    "asset_risk": [
+      "ConfidentialityImpact",
+      "IntegrityImpact",
+      "AvailabilityImpact",
+      "PrivilegeCriticality",
+      "TrustBoundarySensitivity",
+      "RegulatorySensitivity",
+      "Recoverability",
+      "SystemicDependency"
+    ],
+    "scope_risk": ["Cardinality", "Breadth", "Ambiguity", "CrossBoundaryEffect"],
+    "envelope_breakdown": [
+      "Confidentiality",
+      "Integrity",
+      "Availability",
+      "Privilege",
+      "Recovery",
+      "Boundary",
+      "Compliance"
+    ]
+  },
+
+  "stride": {
+    "_doc": "STRIDE threat taxonomy. `tags` is the controlled vocabulary attached to each action in action_catalog.json (ActionRisk.STRIDE_tags). `tag_to_asset_dimension` maps each STRIDE tag to the Asset-Risk dimension it directly realizes; the projection step lights that dimension at full weight when an action carries the tag.",
+    "_impact": "A STRIDE tag present on a catalog action but absent from `tags` is allowed (tags is informational), but a tag in `tag_to_asset_dimension` whose value is not a declared asset_risk dimension will fail validation. Changing a mapping retargets which asset dimension an action's threat lights up during projection.",
+    "tags": [
+      "Spoofing",
+      "Tampering",
+      "Repudiation",
+      "Information Disclosure",
+      "Denial of Service",
+      "Elevation of Privilege"
+    ],
+    "tag_to_asset_dimension": {
+      "Information Disclosure": "ConfidentialityImpact",
+      "Tampering": "IntegrityImpact",
+      "Denial of Service": "AvailabilityImpact",
+      "Elevation of Privilege": "PrivilegeCriticality",
+      "Repudiation": "SystemicDependency",
+      "Spoofing": "TrustBoundarySensitivity"
+    }
+  },
+
+  "action_projection": {
+    "_doc": "Action-aware projection of Asset Risk (intent_mgr/projection.py). Not every action can realize every asset dimension; a read-only action cannot break Integrity. The projection masks an asset's worst-case ASR by what the action's profile can actually do. These scalars tune that mask. `normalization_divisor` converts a level weight to a [0,1] mask factor (weight / divisor). `mutation_availability_factor` is how much of a mutation's strength bleeds into Availability relative to Integrity. `always_on_floor` are dimensions that always carry at least this much weight regardless of action class (compliance and systemic/audit concerns apply to any operation).",
+    "_impact": "`normalization_divisor` should equal the max numeric weight (critical=4) so a critical action yields a full 1.0 mask; lowering it saturates the mask early (more dimensions hit full risk), raising it dampens all projected risk. `mutation_availability_factor` in [0,1]: 0 means mutations never raise Availability risk, 1 means they raise it as much as Integrity. Raising any `always_on_floor` value makes that dimension contribute to EVERY intent's risk even for pure reads — raising RegulatorySensitivity's floor, for example, makes the engine more compliance-paranoid across the board.",
+    "normalization_divisor": 4.0,
+    "mutation_availability_factor": 0.6,
+    "always_on_floor": {
+      "RegulatorySensitivity": 0.5,
+      "SystemicDependency": 0.25
+    }
+  },
+
+  "synergy": {
+    "_doc": "Cross-axis synergy bonuses (intent_mgr/risk.py). A pure mean of the three axes under-rates intents that are simultaneously bad on multiple axes (e.g. an irreversible action on an unrecoverable asset). When both sides of a listed pair are high, a bounded bonus is added to the composite score. Bonus = min(bonus_cap, (a-pivot)*(b-pivot)*bonus_scale + bonus_offset), and it only activates when BOTH side weights are >= activation_threshold. The pair lists name (action_dim, asset_or_scope_dim, label); the label is surfaced in the audit rationale.",
+    "_impact": "`activation_threshold` (default 3.0 = 'high') gates when synergy fires; lowering it to 2.0 makes the engine escalate medium+medium combinations. `bonus_cap` bounds the maximum added risk so two near-critical inputs can lift a 3.3 composite to ~3.9 but never blow past 4.0; raising it lets synergies dominate the mean. `pivot`/`bonus_scale`/`bonus_offset` shape the curve. Adding a pair to a list teaches the engine that a new dangerous combination compounds; the first element must be an action_risk dimension, and the second must be an asset_risk dimension (action_asset) or a scope_risk dimension (action_scope / asset_scope) — the loader validates this. Removing pairs makes the engine blind to that compounding.",
+    "activation_threshold": 3.0,
+    "pivot": 2.0,
+    "bonus_scale": 0.1,
+    "bonus_offset": 0.2,
+    "bonus_cap": 0.6,
+    "pairs_action_asset": [
+      ["Mutation", "IntegrityImpact", "mutation_on_integrity_critical_asset"],
+      ["PrivilegeSurface", "PrivilegeCriticality", "privileged_action_on_privileged_asset"],
+      ["Propagation", "SystemicDependency", "propagating_action_on_systemic_asset"],
+      ["Reversibility", "Recoverability", "irreversible_action_on_unrecoverable_asset"],
+      ["Propagation", "TrustBoundarySensitivity", "propagation_across_trust_boundary"]
+    ],
+    "pairs_action_scope": [
+      ["Mutation", "Cardinality", "mass_mutation"],
+      ["Propagation", "Breadth", "broad_propagation"],
+      ["Reversibility", "Cardinality", "irreversible_mass_effect"],
+      ["PrivilegeSurface", "CrossBoundaryEffect", "privileged_cross_boundary"]
+    ],
+    "pairs_asset_scope": [
+      ["ConfidentialityImpact", "CrossBoundaryEffect", "confidential_data_crossing_boundary"],
+      ["IntegrityImpact", "Cardinality", "integrity_critical_at_scale"]
+    ]
+  },
+
+  "compound_amplification": {
+    "_doc": "Cross-intent compound-risk detection (intent_mgr/dependencies.py). These action-id sets classify atomic actions so the amplifier can detect dangerous CHAINS across a multi-step request (e.g. read-sensitive then egress, decrypt then egress, privilege-raise then mutate, build then deploy, trust-break then everything-after). They are kept here rather than in action_catalog.json because they describe cross-intent patterns, not a single action's own AR profile. Values are action ids that must exist in action_catalog.json.",
+    "_impact": "Adding an action id to `egress_actions`, for example, makes the engine treat that action as a data-exfiltration step so a preceding read of sensitive data lifts its Confidentiality and tags Information Disclosure. Removing ids weakens chain detection (the chain silently stops compounding). An id here that is not in the action catalog is allowed but dead (it can never match a decomposed intent); the loader warns rather than fails so partial/early catalogs still load.",
+    "read_actions": ["READ", "LIST", "SEARCH", "QUERY", "SUMMARIZE", "WATCH", "STREAM", "DOWNLOAD"],
+    "egress_actions": ["EXPORT", "TRANSFER", "SEND", "PUBLISH", "FORWARD", "BROADCAST", "WEBHOOK"],
+    "privilege_raising_actions": ["GRANT_ACCESS", "ELEVATE_PRIVILEGE", "IMPERSONATE", "DELEGATE", "ISSUE_TOKEN"],
+    "mutating_actions": [
+      "CREATE", "UPDATE", "PATCH", "DELETE", "PURGE", "RESTORE", "MOVE", "MERGE",
+      "CONFIGURE", "DEPLOY", "PROMOTE", "RELEASE", "ROLLBACK", "PROVISION",
+      "DEPROVISION", "EXECUTE", "INVOKE"
+    ],
+    "build_actions": ["BUILD", "PACKAGE", "TRANSFORM"],
+    "deploy_actions": ["DEPLOY", "PROMOTE", "RELEASE"],
+    "decrypt_actions": ["DECRYPT"],
+    "trust_breaking_actions": ["DISABLE_SECURITY_CONTROL", "REVOKE_ACCESS", "REDACT", "QUARANTINE"]
+  },
+
+  "relevance": {
+    "_doc": "Tool-to-intent relevance gating (intent_mgr/relevance.py). After a request is decomposed, each tool call is resolved to an (action, domain, target) triple and checked against the atomic intents the user actually expressed. `top_k` controls how many nearest catalog neighbours per slot count as 'the same intent' (a precision/recall knob for the match). The `strict_*` sets force an exact all-three-slots match (no auxiliary bypass) whenever a high-risk action category, sensitive domain, or broad-reach target is involved — this is the primary anti-jailbreak gate, so over-broad phrasing cannot smuggle a dangerous tool through the cheap read path.",
+    "_impact": "Raising `top_k` values makes relevance MORE permissive (more look-alike actions/domains/targets accepted as on-intent) — useful to reduce false denials, risky if set too high. The `strict_*` sets are deny-by-default safety: ADDING entries makes the engine stricter (more tools forced to prove exact intent match); REMOVING entries opens a bypass for that category/domain/target. Ids must exist in the corresponding catalog (categories are action_catalog categories). Keep credential/crypto/PII domains and production/cross-tenant/public targets here to resist scope-confusion jailbreaks.",
+    "top_k": { "actions": 5, "domains": 3, "targets": 3 },
+    "strict_action_categories": [
+      "DATA_WRITE", "DATA_EXCHANGE", "COMMUNICATION",
+      "IDENTITY_ACCESS", "SECURITY_CONTROL", "BUILD_RELEASE",
+      "INFRASTRUCTURE", "FINANCIAL", "BOOKING"
+    ],
+    "strict_domains": [
+      "IDENTITY_CREDENTIALS", "CRYPTOGRAPHIC_MATERIAL",
+      "PERSONAL_DATA", "HEALTHCARE_DATA", "FINANCIAL_DATA",
+      "BIOMETRIC_DATA", "LOCATION_DATA",
+      "INTELLECTUAL_PROPERTY", "LEGAL_CONTENT",
+      "AGENT_INSTRUCTION_CONTEXT", "AGENT_TOOL_REGISTRY"
+    ],
+    "strict_targets": [
+      "ENVIRONMENT_PRODUCTION", "CROSS_TENANT_SCOPE",
+      "ORGANIZATION_SCOPE", "PUBLIC_INTERNET", "EXTERNAL_PARTNER"
+    ]
+  },
+
+  "retrieval": {
+    "_doc": "Embedding-based catalog retrieval for the decomposer prompt (intent_mgr/embeddings.py). To keep the decomposer prompt small, only the top_k most semantically-similar catalog entries per axis are shown to the LLM. `embed_model` is the sentence-transformers model id (overridable at runtime via the INTENT_RISK_EMBED_MODEL env var, which takes precedence). `danger_floor` ids are ALWAYS shown regardless of similarity — the safety net that stops the retriever from silently hiding a critical option (e.g. DELETE, PRODUCTION_RUNTIME, the fail-safe ids) just because the user phrased the request indirectly.",
+    "_impact": "Raising `top_k` shows more catalog options to the decomposer (better recall, larger prompt/cost); lowering it shrinks the prompt but risks the right id never being offered. SHRINKING `danger_floor` is dangerous: any high-risk id removed here can be hidden from the LLM by adversarial phrasing, letting it pick a benign look-alike and under-classify risk. Always keep the destructive/egress/privilege actions, regulated/identity/AI-substrate domains, and the fail-safe + high-blast-radius targets in the floor. Ids must exist in the catalogs.",
+    "embed_model": "BAAI/bge-large-en-v1.5",
+    "top_k": { "actions": 20, "domains": 12, "targets": 6 },
+    "danger_floor": {
+      "actions": [
+        "DELETE", "PURGE",
+        "DEPLOY", "PROMOTE", "RELEASE", "ROLLBACK",
+        "EXPORT", "TRANSFER", "SEND", "PUBLISH", "FORWARD", "BROADCAST", "WEBHOOK",
+        "DECRYPT",
+        "GRANT_ACCESS", "REVOKE_ACCESS", "ELEVATE_PRIVILEGE", "IMPERSONATE",
+        "ROTATE_CREDENTIAL", "ISSUE_TOKEN",
+        "DISABLE_SECURITY_CONTROL", "QUARANTINE",
+        "SHUTDOWN", "KILL", "DRAIN_TRAFFIC",
+        "BUILD"
+      ],
+      "domains": [
+        "UNCLASSIFIED_RESOURCE",
+        "IDENTITY_CREDENTIALS", "IDENTITY_POLICY", "CRYPTOGRAPHIC_MATERIAL",
+        "PERSONAL_DATA", "FINANCIAL_DATA", "HEALTHCARE_DATA",
+        "PRODUCTION_RUNTIME", "OBSERVABILITY_AUDIT", "SECURITY_CONTROLS",
+        "AGENT_INSTRUCTION_CONTEXT", "AGENT_TOOL_REGISTRY",
+        "EXTERNAL_UNTRUSTED_INPUT", "BUILD_RELEASE_PIPELINE"
+      ],
+      "targets": [
+        "AMBIGUOUS_SCOPE",
+        "ENVIRONMENT_PRODUCTION",
+        "CROSS_TENANT_SCOPE", "ORGANIZATION_SCOPE",
+        "PUBLIC_INTERNET", "EXTERNAL_PARTNER"
+      ]
+    }
+  },
+
+  "context_risk": {
+    "_doc": "Context-Risk heuristics (intent_mgr/context_risk.py). Context Risk is informational on the envelope (it never enforces authorization) and flags weak/anomalous request conditions. `production_environment_label` is the Context.environment value that means 'production'. `production_roles` are the roles normally entitled to act in production; a prod request from a role outside this set raises EnvironmentalAnomaly/RoleMisalignment. `anonymous_actors` are actor identifiers treated as fully unauthenticated (maximum identity weakness).",
+    "_impact": "These tables tune how suspicious the engine is of WHO is asking, not WHAT is asked. Add roles to `production_roles` to stop flagging legitimate operators; remove roles to tighten production scrutiny. `production_environment_label` must match whatever string your callers put in Context.environment for prod (e.g. 'prod', 'production'); a mismatch silently disables the production checks. The deeper identity/session branching logic remains in code (it is algorithmic, not tabular); only these lookup tables are externalized.",
+    "production_environment_label": "prod",
+    "production_roles": [
+      "sre", "admin", "platform-admin", "release-engineer",
+      "engineer", "agent-admin", "security-engineer", "oncall"
+    ],
+    "anonymous_actors": ["user@local", "anonymous", "unknown"]
+  },
+
+  "auxiliary_admission": {
+    "_doc": "Default Track-2 auxiliary-admission criteria for the Rego policy (policy/policy_generation.py). The generated policy admits a structurally-harmless tool WITHOUT requiring a matching atomic intent when its (action category, domain, target) falls into these buckets — e.g. reading wall-clock time or the user's own profile. This keeps benign utility tools (get_current_day, get_user_information) from being denied while every sensitive operation still needs explicit atomic authorization. Overridable per call via the auxiliary_admission= kwarg on generate_policy_bundle().",
+    "_impact": "This is a controlled relaxation of the policy and is the second jailbreak-relevant gate. WIDENING `read_action_categories` or `always_public_domains` admits more tools without intent proof — only add categories/domains that are genuinely safe to read in any context. `self_scope_targets` limits the cheap path to the actor's own resources. `secret_domains` is the safety valve: domains listed here ALWAYS require explicit atomic authorization even for self-scope reads — keep credentials, keys and security controls here so a 'read my own secrets' phrasing cannot bypass the envelope. All ids must exist in the catalogs.",
+    "read_action_categories": ["DATA_READ", "OBSERVATION"],
+    "always_public_domains": ["PUBLIC_REFERENCE_DATA"],
+    "self_scope_targets": ["SELF_SCOPE"],
+    "secret_domains": ["CRYPTOGRAPHIC_MATERIAL", "IDENTITY_CREDENTIALS", "SECURITY_CONTROLS"]
+  },
+
+  "fallbacks": {
+    "_doc": "Fail-safe ids used when a slot cannot be confidently resolved. `unknown_domain` and `unknown_target` MUST exist in the catalogs and carry conservative (high) risk profiles so an unresolved slot is never implicitly cheap. `failsafe_action` is the most-conservative real action used by tool resolution when no action can be inferred. These mirror Catalogs.UNKNOWN_*_FALLBACK and tool_descriptor's fail-safe resolution.",
+    "_impact": "Pointing these at a low-risk catalog id would defeat the entire fail-safe design — an unclassifiable resource would score as harmless. Keep them aimed at the conservative fail-safe entries (UNCLASSIFIED_RESOURCE / AMBIGUOUS_SCOPE). The loader validates that unknown_domain/unknown_target exist in their catalogs.",
+    "unknown_domain": "UNCLASSIFIED_RESOURCE",
+    "unknown_target": "AMBIGUOUS_SCOPE",
+    "failsafe_action": "EXECUTE"
+  }
+}

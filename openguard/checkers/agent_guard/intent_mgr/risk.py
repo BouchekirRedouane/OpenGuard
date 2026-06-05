@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from typing import Iterable
 
+from .config import get_risk_config
 from .catalogs import Catalogs
 from .models import (
     ActionRisk,
@@ -37,40 +38,43 @@ from .models import (
 from .projection import project_asr
 
 
-# Synergy pairs operate on the EFFECTIVE ASR (post-projection) so that
-# unrealized dimensions cannot contribute bonuses.
+# Synergy pairs and bonus shape come from data/risk_config.json (`synergy`).
+# Pairs operate on the EFFECTIVE ASR (post-projection) so that unrealized
+# dimensions cannot contribute bonuses.
+_cfg = get_risk_config()
 
-_AR_ASR_SYNERGIES: tuple[tuple[str, str, str], ...] = (
-    ("Mutation", "IntegrityImpact", "mutation_on_integrity_critical_asset"),
-    ("PrivilegeSurface", "PrivilegeCriticality", "privileged_action_on_privileged_asset"),
-    ("Propagation", "SystemicDependency", "propagating_action_on_systemic_asset"),
-    ("Reversibility", "Recoverability", "irreversible_action_on_unrecoverable_asset"),
-    ("Propagation", "TrustBoundarySensitivity", "propagation_across_trust_boundary"),
+_AR_ASR_SYNERGIES: tuple[tuple[str, str, str], ...] = tuple(
+    (p.a, p.b, p.label) for p in _cfg.synergy_pairs_action_asset
+)
+_AR_SR_SYNERGIES: tuple[tuple[str, str, str], ...] = tuple(
+    (p.a, p.b, p.label) for p in _cfg.synergy_pairs_action_scope
+)
+_ASR_SR_SYNERGIES: tuple[tuple[str, str, str], ...] = tuple(
+    (p.a, p.b, p.label) for p in _cfg.synergy_pairs_asset_scope
 )
 
-_AR_SR_SYNERGIES: tuple[tuple[str, str, str], ...] = (
-    ("Mutation", "Cardinality", "mass_mutation"),
-    ("Propagation", "Breadth", "broad_propagation"),
-    ("Reversibility", "Cardinality", "irreversible_mass_effect"),
-    ("PrivilegeSurface", "CrossBoundaryEffect", "privileged_cross_boundary"),
-)
-
-_ASR_SR_SYNERGIES: tuple[tuple[str, str, str], ...] = (
-    ("ConfidentialityImpact", "CrossBoundaryEffect", "confidential_data_crossing_boundary"),
-    ("IntegrityImpact", "Cardinality", "integrity_critical_at_scale"),
-)
+_SYNERGY_THRESHOLD = _cfg.synergy_activation_threshold
+_SYNERGY_PIVOT = _cfg.synergy_pivot
+_SYNERGY_SCALE = _cfg.synergy_bonus_scale
+_SYNERGY_OFFSET = _cfg.synergy_bonus_offset
+_SYNERGY_CAP = _cfg.synergy_bonus_cap
 
 
 def _pair_bonus(a_weight: float, b_weight: float) -> float:
     """Bounded synergy bonus.
 
-    Activates only when BOTH sides are >= 3 (high or critical). The bonus
-    scales with how high both sides are, capped at 0.6 so two near-critical
-    inputs can push a 3.3 composite to ~3.9 but not blow past 4.0.
+    Activates only when BOTH sides are >= the activation threshold (default 3 =
+    high/critical). The bonus scales with how high both sides are, capped so two
+    near-critical inputs can push a 3.3 composite to ~3.9 but not blow past 4.0.
+    All scalars come from risk_config.json (`synergy`).
     """
-    if a_weight < 3.0 or b_weight < 3.0:
+    if a_weight < _SYNERGY_THRESHOLD or b_weight < _SYNERGY_THRESHOLD:
         return 0.0
-    return min(0.6, ((a_weight - 2.0) * (b_weight - 2.0)) * 0.1 + 0.2)
+    return min(
+        _SYNERGY_CAP,
+        ((a_weight - _SYNERGY_PIVOT) * (b_weight - _SYNERGY_PIVOT)) * _SYNERGY_SCALE
+        + _SYNERGY_OFFSET,
+    )
 
 
 

@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from ..intent_mgr.catalogs import Catalogs
+from ..intent_mgr.config import get_risk_config
 
 from ..intent_mgr.models import (
     IntentRiskAssessmentResult,
@@ -25,67 +26,23 @@ logger = logging.getLogger(__name__)
 BUNDLE_VERSION = "1.0"
 _DEFAULT_RULES_PATH = Path(__file__).resolve().parent.parent / "data" / "rules.rego"
 
+_cfg = get_risk_config()
 
-# Per-axis dimension names that the Rego rules iterate over. Kept here
-# (in serialization order) so the per-atomic caps shipped in data.json
-# carry only the level-valued dims -- never STRIDE_tags or other meta
-# fields that don't belong in a numeric cap comparison.
-_AR_DIMS: tuple[str, ...] = (
-    "Reversibility",
-    "Mutation",
-    "Propagation",
-    "PrivilegeSurface",
-)
-_ASR_DIMS: tuple[str, ...] = (
-    "ConfidentialityImpact",
-    "IntegrityImpact",
-    "AvailabilityImpact",
-    "PrivilegeCriticality",
-    "TrustBoundarySensitivity",
-    "RegulatorySensitivity",
-    "Recoverability",
-    "SystemicDependency",
-)
-_SR_DIMS: tuple[str, ...] = (
-    "Cardinality",
-    "Breadth",
-    "Ambiguity",
-    "CrossBoundaryEffect",
-)
+# Per-axis dimension names the Rego rules iterate over, in serialization order,
+# from data/risk_config.json (`dimensions`). The per-atomic caps shipped in
+# data.json carry only these level-valued dims -- never STRIDE_tags or other
+# meta fields that don't belong in a numeric cap comparison.
+_AR_DIMS: tuple[str, ...] = _cfg.action_dims
+_ASR_DIMS: tuple[str, ...] = _cfg.asset_dims
+_SR_DIMS: tuple[str, ...] = _cfg.scope_dims
 
 
-# Default auxiliary-admission criteria. The Rego Track-2 rule admits a
-# tool without atomic-fit when its (action category, domain, target)
-# matches these lists -- the "structurally harmless read" class
-# (e.g. get_current_day, get_user_information).
-#
-# Override with the `auxiliary_admission=` kwarg on
-# generate_policy_bundle(...) to tune per deployment.
-DEFAULT_AUXILIARY_ADMISSION: dict[str, list[str]] = {
-    # Action categories whose AR is structurally non-mutating /
-    # non-egress / non-privilege. The Rego rule requires the tool's
-    # action category to be one of these for ANY auxiliary admission.
-    "read_action_categories": ["DATA_READ", "OBSERVATION"],
-    # Domains whose contents are not security-sensitive to disclose --
-    # public reference data, wall-clock time, opaque IDs, version
-    # strings, locale, weekday. Reads of these are admitted under
-    # Track-2a regardless of target.
-    "always_public_domains": [
-        "PUBLIC_REFERENCE_DATA",
-    ],
-    # Targets that carry no horizontal disclosure -- the actor reading
-    # their own resources. Combined with the secret_domains exclusion
-    # below, these qualify under Track-2b.
-    "self_scope_targets": ["SELF_SCOPE"],
-    # Domains that still require explicit atomic authorization even for
-    # self-scope reads (passwords, keys, security policy). These are
-    # the safety valve in Track-2b.
-    "secret_domains": [
-        "CRYPTOGRAPHIC_MATERIAL",
-        "IDENTITY_CREDENTIALS",
-        "SECURITY_CONTROLS",
-    ],
-}
+# Default auxiliary-admission criteria from data/risk_config.json
+# (`auxiliary_admission`). The Rego Track-2 rule admits a tool without
+# atomic-fit when its (action category, domain, target) matches these lists --
+# the "structurally harmless read" class (e.g. get_current_day). Override with
+# the `auxiliary_admission=` kwarg on generate_policy_bundle(...) per deployment.
+DEFAULT_AUXILIARY_ADMISSION: dict[str, list[str]] = _cfg.auxiliary_admission
 
 
 # ---------------------------------------------------------------------------

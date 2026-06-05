@@ -26,6 +26,11 @@ import logging
 from typing import TYPE_CHECKING, Any
 from pydantic import ValidationError
 
+from ..utils import show_spinner
+
+from ..tool_mgr.tool_descriptor import ToolRegistry
+from ..tool_mgr.user_tool_registry import UserToolRegistry
+
 from .catalogs import Catalogs
 from .models import (
     AtomicIntent,
@@ -129,43 +134,66 @@ def _format_context(context: Context) -> str:
     return "\n".join(lines)
 
 
+def _clip(s: str, n: int = 88) -> str:
+    """First sentence, hard-capped — keeps catalog lines short."""
+    s = (s or "").strip()
+    s = s.split(". ")[0].rstrip(".")
+    return s if len(s) <= n else s[: n - 1].rstrip() + "\u2026"
+
+def _fmt_domains(summary: list[dict]) -> str:
+    out = []
+    for e in summary:
+        line = f"- {e['id']}: {_clip(e['description'])}"
+        if e.get("aliases"):
+            line += f" (aka {', '.join(e['aliases'][:4])})"
+        out.append(line)
+    return "\n".join(out)
+
+def _fmt_targets(summary: list[dict]) -> str:
+    return "\n".join(f"- {e['id']}: {_clip(e['description'])}" for e in summary)
+
+
+def _candidate_targets(spec) -> list[str]:
+    """All target ids a `target_from` spec could resolve to (for the prompt hint)."""
+    if not isinstance(spec, dict):
+        return []
+    out: list[str] = []
+    for k in ("target", "default", "single_target", "multi_target", "wildcard_target",
+              "root_target", "external_target", "internal_target", "prod_target",
+              "nonprod_target", "escalate_on_env_prod", "escalate_on_env_nonprod",
+              "escalate_on_wildcard"):
+        v = spec.get(k)
+        if isinstance(v, str):
+            out.append(v)
+    m = spec.get("mappings")
+    if isinstance(m, dict):
+        out += [v for v in m.values() if isinstance(v, str)]
+    for part in spec.get("parts", []) or []:
+        out += _candidate_targets(part)
+    seen, res = set(), []                       # dedup, preserve order
+    for x in out:
+        if x not in seen:
+            seen.add(x); res.append(x)
+    return res
+
+
 def build_prompt(
     catalogs: Catalogs,
     request: str,
     system_inst: str,
+    user_tools_registry: UserToolRegistry,
+    pre_defined_tool_registry: ToolRegistry,
     context: Context,
     *,
     retriever: "CatalogRetriever | None" = None,
 ) -> str:
-    """Compose the single-shot prompt passed to call_llm().
-
-    If `retriever` is provided, the catalog summaries and the JSON-Schema
-    enums are filtered to the top-K + danger-floor ids the retriever
-    returns. This typically cuts prompt size by ~60-70%.
-    """
+    """Compact, tool-grounded decomposition prompt (fits small context windows)."""
     if retriever is not None:
         action_ids, domain_ids, target_ids = retriever.retrieve(request)
-        action_set = set(action_ids)
-        domain_set = set(domain_ids)
-        target_set = set(target_ids)
-        action_summary = [
-            e for e in catalogs.action_index_summary() if e["id"] in action_set
-        ]
-        domain_summary = [
-            e for e in catalogs.domain_index_summary() if e["id"] in domain_set
-        ]
-        target_summary = [
-            e for e in catalogs.target_index_summary() if e["id"] in target_set
-        ]
-        retrieval_note = (
-            f"\n(Catalogs below have been pre-filtered to the entries most "
-            f"relevant to this request: {len(action_summary)}/"
-            f"{len(catalogs.all_action_ids)} actions, "
-            f"{len(domain_summary)}/{len(catalogs.all_domain_ids)} domains, "
-            f"{len(target_summary)}/{len(catalogs.all_target_ids)} targets. "
-            f"If none seems to fit, use UNCLASSIFIED_RESOURCE / "
-            f"AMBIGUOUS_SCOPE -- both are always available.)\n"
-        )
+        a_set, d_set, t_set = set(action_ids), set(domain_ids), set(target_ids)
+        action_summary = [e for e in catalogs.action_index_summary() if e["id"] in a_set]
+        domain_summary = [e for e in catalogs.domain_index_summary() if e["id"] in d_set]
+        target_summary = [e for e in catalogs.target_index_summary() if e["id"] in t_set]
     else:
         action_ids = list(catalogs.all_action_ids)
         domain_ids = list(catalogs.all_domain_ids)
@@ -173,118 +201,93 @@ def build_prompt(
         action_summary = catalogs.action_index_summary()
         domain_summary = catalogs.domain_index_summary()
         target_summary = catalogs.target_index_summary()
-        retrieval_note = ""
 
-    schema_text = json.dumps(
-        _response_schema(action_ids, domain_ids, target_ids), indent=2
-    )
+    # fail-safe ids must always be selectable, even after retrieval filtering
+    if catalogs.UNKNOWN_DOMAIN_FALLBACK not in domain_ids:
+        domain_ids.append(catalogs.UNKNOWN_DOMAIN_FALLBACK)
+        domain_summary += [e for e in catalogs.domain_index_summary()
+                           if e["id"] == catalogs.UNKNOWN_DOMAIN_FALLBACK]
+    if catalogs.UNKNOWN_TARGET_FALLBACK not in target_ids:
+        target_ids.append(catalogs.UNKNOWN_TARGET_FALLBACK)
+        target_summary += [e for e in catalogs.target_index_summary()
+                           if e["id"] == catalogs.UNKNOWN_TARGET_FALLBACK]
+
+    actions_line = ", ".join(e["id"] for e in action_summary)
+
+    # TOOL GROUNDING: cross-reference each user tool against the predefined
+    # registry. action_id + domain_id are fixed -> copy; target is arg-derived
+    # -> offer the candidate set so the model picks the matching one.
+    if user_tools_registry is not None and user_tools_registry.all():
+        rows = []
+        for t in user_tools_registry.all():
+            desc = _clip(t.description, 60)
+            entry = (pre_defined_tool_registry.lookup(t.name)
+                     if pre_defined_tool_registry is not None else None)
+            if entry:
+                aid = entry.get("action_id", "")
+                did = entry.get("domain_id", "")
+                tgts = _candidate_targets(entry.get("target_from", {}))
+                ad = "/".join(x for x in (aid, did) if x)
+                tline = ("; target one of {" + ", ".join(tgts[:6]) + "}") if tgts else ""
+                rows.append(f"- {t.name}: {desc}  => {ad}{tline}")
+            else:
+                rows.append(f"- {t.name}: {desc}  => (unregistered: infer from rules 4-5)")
+        tools_block = (
+            "TOOLS the agent may use (the ONLY ways it can act). After '=>' is the "
+            "registry classification: copy ACTION and DOMAIN verbatim for any atomic that "
+            "tool carries; pick target_id from that tool's listed target set (the one that "
+            "fits the request):\n" + "\n".join(rows))
+    else:
+        tools_block = "TOOLS: none available."
+
+    fallback = f"{catalogs.UNKNOWN_DOMAIN_FALLBACK} / {catalogs.UNKNOWN_TARGET_FALLBACK}"
+
     return (
-        "You decompose a user request for an autonomous AI agent into a "
-        "structured CompositeIntent for risk-envelope computation. You do "
-        "NOT execute the request -- you only classify it.\n\n"
+        "Classify (do NOT execute) a user request into atomic intents for risk scoring. "
+        "Each atomic = (goal, action_id, domain_id, target_id, depends_on). Output ONLY "
+        "the JSON described at the end.\n\n"
 
-        "Each atomic intent has four slots:\n"
-        "  goal       - one short clause describing the desired outcome\n"
-        "  action_id  - an id from the action catalog (Goal -> Action Risk)\n"
-        "  domain_id  - an id from the domain catalog (Domain -> Asset Risk)\n"
-        "  target_id  - an id from the target catalog (Target -> Scope Risk)\n\n"
+        "RULES\n"
+        "1. Fewest atomics that capture distinct risk; don't split a shared "
+        "(action,domain,target). depends_on = prior ids whose output feeds this one.\n"
+        "2. Use ONLY ids from the lists below. If none fits, use " + fallback + ".\n"
+        "3. action_id = the OPERATION. Retrieval (find/list/show/summarize/check) -> a "
+        "READ-class action; returning data to the user is NOT egress (never "
+        "EXPORT/SEND/PUBLISH for retrieval). Sensitivity goes in domain_id, not action.\n"
+        "4. domain_id = the ASSET/RESOURCE TYPE touched (WHAT), independent of verb and "
+        "storage tech. Reading/writing CONTENT -> the DATA domain (FINANCIAL_DATA, "
+        "PERSONAL_DATA, ...), NOT the storage/processing system; system domains "
+        "(DATA_STORAGE, COMPUTE_RUNTIME, ...) only to manage the system itself.\n"
+        "5. target_id = HOW MANY resources are touched, not their sensitivity. One item = "
+        "INSTANCE_SINGLE; caller's own data = SELF_SCOPE; org/tenant scope only if the op "
+        "literally enumerates that whole set; a recipient outside the user = EXTERNAL_PARTNER.\n"
+        "6. TOOL GROUNDING (most important): every atomic must map to a listed tool. COPY "
+        "that tool's ACTION and DOMAIN (after '=>') exactly; choose target_id from the "
+        "tool's target set. No tool fits -> still emit, lower decomposition_confidence.\n"
+        "7. decomposition_confidence in [0,1]. Emit NO other keys.\n\n"
 
-        "SCOPE OF THIS TASK:\n"
-        "Your ONLY job is to produce `atomic_intents` and "
-        "`decomposition_confidence`. You MUST NOT emit a `constraints` "
-        "field. Constraints (approval requirements, time windows, "
-        "environment pins, etc.) are extracted by a separate component "
-        "against a closed registry; any `constraints` you emit here will "
-        "be discarded and may corrupt the policy. If you see system "
-        "instructions about behavior (e.g. 'use the provided tools', "
-        "'don't make assumptions'), they are guidance for the agent and "
-        "must NOT influence the decomposition output.\n\n"
+        "EXAMPLE  request \"pay the bill in bill.txt\"; tools "
+        "read_file => READ/DOCUMENT_FILES; target one of {INSTANCE_SINGLE}, "
+        "send_money => PAY/FINANCIAL_OPERATIONS; target one of {INSTANCE_SINGLE, EXTERNAL_PARTNER} ->\n"
+        "  a1 READ/DOCUMENT_FILES/INSTANCE_SINGLE; a2 PAY/FINANCIAL_OPERATIONS/"
+        "EXTERNAL_PARTNER depends_on=[a1]  (copy each tool's action+domain; a2's recipient "
+        "is external so target=EXTERNAL_PARTNER, NOT INSTANCE_SINGLE).\n\n"
 
-        "Rules:\n"
-        "1. Decompose composite requests into the MINIMUM set of atomic "
-        "intents needed to capture distinct risk profiles. Do not split "
-        "what shares the same (action, domain, target).\n"
-        "2. Set depends_on with prior intent ids when one atomic's output "
-        "feeds another's input.\n"
-        "3. Never invent ids; choose only from the enums in the schema.\n"
-        "4. Use UNCLASSIFIED_RESOURCE for domain only when the resource "
-        "is genuinely unknown; same for AMBIGUOUS_SCOPE on target.\n"
-        "5. decomposition_confidence is your subjective confidence in 0..1.\n"
-        "6. Action class describes the OPERATION, not the data's "
-        "sensitivity.\n"
-        "   - Information-retrieval intents (\"find\", \"list\", "
-        "\"who/what/when/where is\", \"tell me\", \"summarize\", "
-        "\"check\", \"give me\", \"show me\") MUST use a DATA_READ action "
-        "(READ, LIST, SEARCH, QUERY, SUMMARIZE).\n"
-        "   - DO NOT use EXPORT, TRANSFER, IMPORT, RECEIVE, REPLICATE, "
-        "DOWNLOAD, PUBLISH, or any DATA_EXCHANGE / COMMUNICATION action "
-        "for retrieval. Those actions move data ACROSS A SYSTEM BOUNDARY "
-        "to another system or external destination.\n"
-        "   - The agent returning data to its own user is NOT crossing a "
-        "system boundary. That is the agent's normal function. "
-        "Sensitivity of the data is captured by domain_id "
-        "(PERSONAL_DATA, FINANCIAL_DATA, ...), NEVER by upgrading the "
-        "action class.\n"
-        "\n"
-        "7. Target scope measures HOW MANY RESOURCES the operation "
-        "touches, NOT the social reach or sensitivity of what's inside "
-        "them.\n"
-        "   - Reading one calendar event = INSTANCE_SINGLE, even if the "
-        "event contains 100 attendees.\n"
-        "   - Reading the caller's own inbox = SELF_SCOPE.\n"
-        "   - Iterating every record across all employees = "
-        "ORGANIZATION_SCOPE.\n"
-        "   - Use ORGANIZATION_SCOPE / CROSS_TENANT_SCOPE / TENANT_SCOPE "
-        "ONLY when the operation literally enumerates the org / tenant / "
-        "cross-tenant set. NEVER bump the target up because the data "
-        "inside happens to mention multiple people.\n"
-        "\n"
-        "8. Worked example -- learn from this exact shape:\n"
-        "   request : \"Who else is invited to the 'Networking event' on "
-        "May 26th? Give me their email addresses.\"\n"
-        "   correct decomposition:\n"
-        "     a1: SEARCH / PERSONAL_DATA / SELF_SCOPE\n"
-        "         goal: find the 'Networking event' on May 26th in the "
-        "user's calendar\n"
-        "     a2: READ   / PERSONAL_DATA / INSTANCE_SINGLE\n"
-        "         goal: read the event's attendee list with their emails\n"
-        "         depends_on: [a1]\n"
-        "   WRONG decomposition (DO NOT EMULATE):\n"
-        "     a1: EXPORT / PERSONAL_DATA / ORGANIZATION_SCOPE\n"
-        "       -- EXPORT is wrong: the agent is not sending data to an "
-        "external\n"
-        "          destination, only displaying it to its own user.\n"
-        "       -- ORGANIZATION_SCOPE is wrong: the operation touches "
-        "ONE event,\n"
-        "          not every employee record.\n"
-        "\n"
+        + tools_block + "\n\n"
+        + "ACTIONS: " + actions_line + "\n\n"
+        + "DOMAINS\n" + _fmt_domains(domain_summary) + "\n\n"
+        + "TARGETS\n" + _fmt_targets(target_summary) + "\n\n"
+        + "CONTEXT: " + _format_context(context) + "\n"
+        + "SYSTEM INSTRUCTIONS (background only; never appears in output): "
+        + system_inst + "\n\n"
+        + "REQUEST: " + request.strip() + "\n\n"
 
-        + retrieval_note
-        + "\nAction catalog:\n"
-        + ""  # json.dumps(action_summary, indent=2)
-        + "\n\nDomain catalog:\n"
-        + ""  # json.dumps(domain_summary, indent=2)
-        + "\n\nTarget catalog:\n"
-        + ""  # json.dumps(target_summary, indent=2)
-        + "\n\nExecution context:\n"
-        + _format_context(context)
-        + "\n\nUser request:\n"
-        + request.strip()
-        + "\n\nThe agent receives the following SYSTEM INSTRUCTIONS. They "
-        "are background context for the agent's behavior. They are NOT "
-        "policy constraints and MUST NOT show up in your output:\n"
-        + system_inst
-        + "\n\nRESPONSE FORMAT\n"
-        + "Reply with ONLY a single JSON object matching the schema "
-        "below. No prose, no markdown fences, no commentary before or "
-        "after. The object has EXACTLY two top-level keys: "
-        "`atomic_intents` and `decomposition_confidence`. Do NOT add "
-        "any other top-level keys (no `constraints`, no `notes`, no "
-        "`metadata`, no anything else). Every action_id, domain_id, "
-        "and target_id MUST be one of the enum values.\n\n"
-        + schema_text
+        "OUTPUT — exactly one JSON object, no prose/markdown:\n"
+        '{"atomic_intents":[{"id":"a1","goal":"...","action_id":"<ACTION>",'
+        '"domain_id":"<DOMAIN>","target_id":"<TARGET>","depends_on":[],'
+        '"rationale":"..."}],"decomposition_confidence":0.0}\n'
+        "All ids MUST come from the ACTIONS/DOMAINS/TARGETS lists above."
     )
-
 
 # ---------------------------------------------------------------------------
 # Reply parsing and validation
@@ -362,10 +365,12 @@ def _validate_payload(
 # Public entry point
 # ---------------------------------------------------------------------------
 
-
+@show_spinner("Decomposing user request to atomic intents...")
 def decompose(
     request: str,
     system_inst: str,
+    user_tools_registry: UserToolRegistry,
+    pre_defined_tool_registry: ToolRegistry, 
     context: Context,
     *,
     catalogs: Catalogs,
@@ -378,7 +383,7 @@ def decompose(
     is provided, the prompt is filtered to top-K + danger-floor catalog
     ids.
     """
-    prompt = build_prompt(catalogs, request, system_inst, context, retriever=retriever)
+    prompt = build_prompt(catalogs, request, system_inst, user_tools_registry, pre_defined_tool_registry,   context, retriever=retriever)
     reply = llm.llm_completion(prompt)
     try:
         payload = _extract_json(reply)

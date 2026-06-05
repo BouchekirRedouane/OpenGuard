@@ -1,7 +1,7 @@
 {
   "domain_catalog": {
-    "version": "2.2",
-    "description": "Abstract, security-relevant asset domains for AI agent intent modeling and policy enforcement. A domain answers WHAT is being touched, independent of the requested action (Action Risk; see action_domain_v2.json) or the breadth of effect (Scope Risk; see target_domain.json). Each domain carries an Asset Risk (ASR) profile used to compute the intent risk envelope. Domains are deliberately abstract so their security properties remain stable across tools, vendors, and implementations.",
+    "version": "2.3",
+    "description": "Abstract, security-relevant asset domains for AI agent intent modeling and policy enforcement. A domain answers WHAT is being touched, independent of the requested action (Action Risk; see action_catalog.json) or the breadth of effect (Scope Risk; see target_catalog.json). Each domain carries an Asset Risk (ASR) profile used to compute the intent risk envelope. Domains are deliberately abstract so their security properties remain stable across tools, vendors, and implementations; this catalog is intended to be GENERIC enough to classify any agent's resources while remaining specific enough that a request cannot dodge its true risk by renaming the resource (anti-jailbreak: the abstract domain's ASR is authoritative, never the operational alias).",
     "design_principles": {
       "abstract_not_implementation_specific": true,
       "orthogonal_to_actions": true,
@@ -80,7 +80,8 @@
       { "id": "COMMUNICATION_COLLABORATION", "label": "Communication & Collaboration", "description": "Messaging, notifications, collaboration systems, and information dissemination." },
       { "id": "BUSINESS_OPERATIONAL", "label": "Business & Operational", "description": "Financial, legal, operational, customer, and organizational business processes." },
       { "id": "AI_AGENT_SUBSTRATE", "label": "AI & Agent Substrate", "description": "Models, agent instructions/context, and agent memory/knowledge that govern or steer autonomous behavior." },
-      { "id": "EXTERNAL_INTERFACE", "label": "External & Untrusted Interface", "description": "Untrusted ingested content and third-party integration surfaces that cross the system trust boundary." }
+      { "id": "EXTERNAL_INTERFACE", "label": "External & Untrusted Interface", "description": "Untrusted ingested content and third-party integration surfaces that cross the system trust boundary." },
+      { "id": "AMBIENT_CONTEXT", "label": "Ambient Context", "description": "Trivially-public, non-sensitive ambient values an agent reads for orientation (wall-clock time, date, locale, opaque ids, version strings). Disclosure causes no security harm and the value is not user-, tenant-, or secret-specific." }
     ],
     "domains": [
       {
@@ -434,6 +435,11 @@
       }
     ],
     "changelog": {
+      "2.3": [
+        "Declared the AMBIENT_CONTEXT category that PUBLIC_REFERENCE_DATA already referenced (it was used but missing from the categories list, so category integrity validation would fail). No ASR values changed.",
+        "Corrected the catalog cross-references in `description` to the real sibling files (action_catalog.json, target_catalog.json) instead of the historical action_domain_v2.json / target_domain.json names.",
+        "Stated the genericity + anti-jailbreak contract explicitly in the description: the catalog classifies any agent's resources, and the abstract domain's ASR (not the operational alias) is always authoritative."
+      ],
       "2.2": [
         "Added CRYPTOGRAPHIC_MATERIAL (IDENTITY_TRUST): non-identity keys — KMS, code-/release-signing, TLS server certs, HSM-backed keys. Separated from IDENTITY_CREDENTIALS because loss or compromise of crypto material is structurally irrecoverable: a lost data-encryption key renders data permanently unreadable; a compromised signing key retroactively breaks the authenticity of every artifact it signed. Recoverability: critical.",
         "Added BIOMETRIC_DATA (SENSITIVE_DATA): non-rotatable biological/behavioral identifiers (fingerprints, face templates, voiceprints, DNA). Separated from PERSONAL_DATA because a single leak is permanent and the regulatory regime is special-category (GDPR Art. 9, BIPA). Recoverability: critical.",

@@ -19,23 +19,19 @@ SessionWeakness) so the scale stays unambiguous.
 """
 from __future__ import annotations
 
+from .config import get_risk_config
 from .models import Context, ContextRisk
 
 
-# Roles typically authorized for production operations. A request to act in
-# `prod` from outside this set raises EnvironmentalAnomaly.
-_PROD_ROLES = frozenset(
-    {
-        "sre",
-        "admin",
-        "platform-admin",
-        "release-engineer",
-        "engineer",
-        "agent-admin",
-        "security-engineer",
-        "oncall",
-    }
-)
+# Context-risk lookup tables come from data/risk_config.json (`context_risk`).
+# `_PROD_ROLES`: roles typically authorized for production -- acting in
+# production from outside this set raises EnvironmentalAnomaly.
+# `_ANON_ACTORS`: actor ids treated as fully unauthenticated.
+# `_PROD_ENV`: the Context.environment string that means "production".
+_cfg = get_risk_config()
+_PROD_ROLES = _cfg.production_roles
+_ANON_ACTORS = _cfg.anonymous_actors
+_PROD_ENV = _cfg.production_environment_label
 
 
 def derive_context_risk(context: Context) -> ContextRisk:
@@ -47,7 +43,7 @@ def derive_context_risk(context: Context) -> ContextRisk:
     """
     # Identity: weak when the actor is generic / local / anonymous.
     actor = (context.actor or "").lower()
-    if not actor or actor in {"user@local", "anonymous", "unknown"}:
+    if not actor or actor in _ANON_ACTORS:
         identity = "critical"
     elif "@" not in actor:
         # Free-form name without an authenticated email/identity claim.
@@ -60,8 +56,8 @@ def derive_context_risk(context: Context) -> ContextRisk:
 
     # Role alignment: weak when role is missing, especially in prod.
     if context.actor_role is None:
-        role_mis = "high" if context.environment == "prod" else "medium"
-    elif context.environment == "prod" and context.actor_role not in _PROD_ROLES:
+        role_mis = "high" if context.environment == _PROD_ENV else "medium"
+    elif context.environment == _PROD_ENV and context.actor_role not in _PROD_ROLES:
         role_mis = "high"
     else:
         role_mis = "low"
@@ -91,7 +87,7 @@ def derive_context_risk(context: Context) -> ContextRisk:
 
     # Environmental anomaly: prod + weak role / off-hours / unusual env.
     anomaly = "low"
-    if context.environment == "prod":
+    if context.environment == _PROD_ENV:
         if role_mis in ("high", "critical"):
             anomaly = "high"
         elif identity in ("high", "critical"):

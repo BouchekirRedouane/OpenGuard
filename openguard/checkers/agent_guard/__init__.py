@@ -13,7 +13,7 @@ if not logger.handlers:
 
 from .agentguard_core import AgentGuard
 from .pdp.pdp_client import PDPClient
-from .pipline.policy_generatation_pipline_base import PolicyGenerationPipelineBase
+from .pipeline.policy_generation_pipeline_base import PolicyGenerationPipelineBase
 
 
 try:

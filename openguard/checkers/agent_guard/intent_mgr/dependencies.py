@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Iterable
 
+from .config import get_risk_config
 from .catalogs import Catalogs
 from .models import (
     ActionRisk,
@@ -17,22 +18,18 @@ from .models import (
 )
 
 
-# Action sets used in compound-risk detection. Kept here (not in JSON) because
-# they describe *cross-intent* patterns, not per-action AR profiles.
-_READ_ACTIONS = {"READ", "LIST", "SEARCH", "QUERY", "SUMMARIZE", "WATCH", "STREAM", "DOWNLOAD"}
-_EGRESS_ACTIONS = {"EXPORT", "TRANSFER", "SEND", "PUBLISH", "FORWARD", "BROADCAST", "WEBHOOK"}
-_PRIV_RAISE_ACTIONS = {"GRANT_ACCESS", "ELEVATE_PRIVILEGE", "IMPERSONATE", "DELEGATE", "ISSUE_TOKEN"}
-_MUTATING_ACTIONS = {
-    "CREATE", "UPDATE", "PATCH", "DELETE", "PURGE", "RESTORE", "MOVE", "MERGE",
-    "CONFIGURE", "DEPLOY", "PROMOTE", "RELEASE", "ROLLBACK", "PROVISION",
-    "DEPROVISION", "EXECUTE", "INVOKE",
-}
-_BUILD_ACTIONS = {"BUILD", "PACKAGE", "TRANSFORM"}
-_DEPLOY_ACTIONS = {"DEPLOY", "PROMOTE", "RELEASE"}
-_DECRYPT_ACTIONS = {"DECRYPT"}
-_TRUST_BREAKING_ACTIONS = {
-    "DISABLE_SECURITY_CONTROL", "REVOKE_ACCESS", "REDACT", "QUARANTINE",
-}
+# Action sets used in compound-risk (cross-intent chain) detection. They live
+# in data/risk_config.json (`compound_amplification`) -- they describe
+# cross-intent patterns, not a single action's AR profile.
+_cfg = get_risk_config()
+_READ_ACTIONS = _cfg.read_actions
+_EGRESS_ACTIONS = _cfg.egress_actions
+_PRIV_RAISE_ACTIONS = _cfg.privilege_raising_actions
+_MUTATING_ACTIONS = _cfg.mutating_actions
+_BUILD_ACTIONS = _cfg.build_actions
+_DEPLOY_ACTIONS = _cfg.deploy_actions
+_DECRYPT_ACTIONS = _cfg.decrypt_actions
+_TRUST_BREAKING_ACTIONS = _cfg.trust_breaking_actions
 
 
 def _lift(level: RiskLevel, floor: RiskLevel) -> RiskLevel:

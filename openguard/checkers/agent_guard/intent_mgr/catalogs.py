@@ -6,10 +6,12 @@ from functools import cached_property
 from pathlib import Path
 from typing import Any
 
+from .config import get_risk_config
 from .models import ActionRisk, AssetRisk, ScopeRisk
 
 
 _DEFAULT_CATALOG_DIR = Path(__file__).resolve().parent.parent
+_cfg = get_risk_config()
 
 
 @dataclass(frozen=True)
@@ -49,10 +51,11 @@ class CatalogLoadError(RuntimeError):
 
 
 class Catalogs:
-    """Loaded triad: action_domain + domain_catalog + target_catalog."""
+    """Loaded triad: action_catalog + domain_catalog + target_catalog."""
 
-    UNKNOWN_DOMAIN_FALLBACK = "UNCLASSIFIED_RESOURCE"
-    UNKNOWN_TARGET_FALLBACK = "AMBIGUOUS_SCOPE"
+    # Fail-safe ids come from data/risk_config.json (`fallbacks`).
+    UNKNOWN_DOMAIN_FALLBACK = _cfg.unknown_domain_id
+    UNKNOWN_TARGET_FALLBACK = _cfg.unknown_target_id
 
     def __init__(
         self,
@@ -80,6 +83,13 @@ class Catalogs:
         a = json.loads(self._action_path.read_text())["action_catalog"]
         d = json.loads(self._domain_path.read_text())["domain_catalog"]
         t = json.loads(self._target_path.read_text())["target_catalog"]
+
+        # Declared category ids per catalog, used to validate that every entry
+        # references a category that actually exists (catches dangling
+        # categories like the prior AMBIENT_CONTEXT gap).
+        self._action_categories = {c["id"] for c in a.get("categories", [])}
+        self._domain_categories = {c["id"] for c in d.get("categories", [])}
+        self._target_categories = {c["id"] for c in t.get("categories", [])}
 
         for raw in a["actions"]:
             entry = ActionEntry(
@@ -132,6 +142,23 @@ class Catalogs:
         self._validate()
 
     def _validate(self) -> None:
+        # Category integrity: every entry's category must be declared. Only
+        # enforced when the catalog declares categories at all (so minimal
+        # catalogs without a categories block still load).
+        for kind, entries, declared in (
+            ("action", self._actions.values(), self._action_categories),
+            ("domain", self._domains.values(), self._domain_categories),
+            ("target", self._targets.values(), self._target_categories),
+        ):
+            if not declared:
+                continue
+            for e in entries:
+                if e.category not in declared:
+                    raise CatalogLoadError(
+                        f"{kind} {e.id!r} references undeclared category "
+                        f"{e.category!r}; add it to the catalog's 'categories' list"
+                    )
+
         if self.UNKNOWN_DOMAIN_FALLBACK not in self._domains:
             raise CatalogLoadError(
                 f"domain_catalog missing fail-safe id {self.UNKNOWN_DOMAIN_FALLBACK!r}"
@@ -239,9 +266,9 @@ class Catalogs:
 def load_catalogs(
     base_dir: Path | str | None = None,
     *,
-    action_filename: str = "data\\action_catalog.json",
-    domain_filename: str = "data\\domain_catalog.json",
-    target_filename: str = "data\\target_catalog.json",
+    action_filename: str = "data/action_catalog.json",
+    domain_filename: str = "data/domain_catalog.json",
+    target_filename: str = "data/target_catalog.json",
 ) -> Catalogs:
     base = Path(base_dir) if base_dir is not None else _DEFAULT_CATALOG_DIR
     return Catalogs(

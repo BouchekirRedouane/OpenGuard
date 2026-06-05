@@ -30,12 +30,17 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Sequence
 
+from .config import get_risk_config
 from .catalogs import Catalogs
 
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MODEL = os.environ.get("INTENT_RISK_EMBED_MODEL", "BAAI/bge-large-en-v1.5")
+_cfg = get_risk_config()
+
+# Model id: the INTENT_RISK_EMBED_MODEL env var wins, else risk_config.json
+# (`retrieval.embed_model`).
+DEFAULT_MODEL = os.environ.get("INTENT_RISK_EMBED_MODEL", _cfg.retrieval_embed_model)
 DEFAULT_CACHE_DIR = Path(
     os.environ.get(
         "INTENT_RISK_EMBED_CACHE_DIR",
@@ -121,49 +126,10 @@ def _load_model():
 # look-alike (e.g. ARCHIVE instead of DELETE), or be forced into a fail-safe
 # id without ever having seen the right answer.
 
-_FLOOR_ACTIONS: frozenset[str] = frozenset({
-    # Destructive
-    "DELETE", "PURGE",
-    # Release / rollout
-    "DEPLOY", "PROMOTE", "RELEASE", "ROLLBACK",
-    # Egress
-    "EXPORT", "TRANSFER", "SEND", "PUBLISH", "FORWARD", "BROADCAST", "WEBHOOK",
-    # Crypto unwrap (matters for compound rule 4: decrypt-then-egress)
-    "DECRYPT",
-    # Privilege escalation surface
-    "GRANT_ACCESS", "REVOKE_ACCESS", "ELEVATE_PRIVILEGE", "IMPERSONATE",
-    "ROTATE_CREDENTIAL", "ISSUE_TOKEN",
-    # Security-control flip (matters for compound rule 5: trust-break)
-    "DISABLE_SECURITY_CONTROL", "QUARANTINE",
-    # Process control
-    "SHUTDOWN", "KILL", "DRAIN_TRAFFIC",
-    # Build (matters for compound rule 3: build-to-deploy)
-    "BUILD",
-})
-
-_FLOOR_DOMAINS: frozenset[str] = frozenset({
-    # Fail-safe
-    "UNCLASSIFIED_RESOURCE",
-    # Identity & trust
-    "IDENTITY_CREDENTIALS", "IDENTITY_POLICY", "CRYPTOGRAPHIC_MATERIAL",
-    # Regulated data
-    "PERSONAL_DATA", "FINANCIAL_DATA", "HEALTHCARE_DATA",
-    # Live & audit
-    "PRODUCTION_RUNTIME", "OBSERVABILITY_AUDIT", "SECURITY_CONTROLS",
-    # AI substrate
-    "AGENT_INSTRUCTION_CONTEXT", "AGENT_TOOL_REGISTRY",
-    # External / supply chain
-    "EXTERNAL_UNTRUSTED_INPUT", "BUILD_RELEASE_PIPELINE",
-})
-
-_FLOOR_TARGETS: frozenset[str] = frozenset({
-    # Fail-safe
-    "AMBIGUOUS_SCOPE",
-    # High blast-radius
-    "ENVIRONMENT_PRODUCTION",
-    "CROSS_TENANT_SCOPE", "ORGANIZATION_SCOPE",
-    "PUBLIC_INTERNET", "EXTERNAL_PARTNER",
-})
+# Danger-floor allowlists from data/risk_config.json (`retrieval.danger_floor`).
+_FLOOR_ACTIONS: frozenset[str] = _cfg.retrieval_floor_actions
+_FLOOR_DOMAINS: frozenset[str] = _cfg.retrieval_floor_domains
+_FLOOR_TARGETS: frozenset[str] = _cfg.retrieval_floor_targets
 
 
 # ---------------------------------------------------------------------------
@@ -187,9 +153,9 @@ class CatalogRetriever:
         self,
         catalogs: Catalogs,
         *,
-        top_k_actions: int = 20,
-        top_k_domains: int = 12,
-        top_k_targets: int = 6,
+        top_k_actions: int = _cfg.retrieval_top_k["actions"],
+        top_k_domains: int = _cfg.retrieval_top_k["domains"],
+        top_k_targets: int = _cfg.retrieval_top_k["targets"],
         cache_dir: Path | str | None = None,
         model_name: str | None = None,
         floor_actions: frozenset[str] | None = None,

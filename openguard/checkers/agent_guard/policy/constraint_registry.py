@@ -515,3 +515,14 @@ def registry_for_prompt() -> list[dict[str, Any]]:
         for k in CONSTRAINT_REGISTRY.values()
         if not k.forbid_llm_extraction
     ]
+
+
+# ---------------------------------------------------------------------------
+# Bind deferred pre-flight handlers.
+# ---------------------------------------------------------------------------
+# preflight_handlers binds I/O-bound handlers (e.g. max_total_spent) to their
+# kinds via _attach_handler at import time. It is imported HERE, at the very
+# bottom, so that all kinds and _attach_handler already exist. Without this
+# import the handlers were never registered (pre-flight constraints silently
+# had no handler). Imported for its import-time side effects only.
+from . import preflight_handlers as _preflight_handlers  # noqa: E402,F401

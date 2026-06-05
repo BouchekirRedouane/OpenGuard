@@ -25,36 +25,21 @@ Weight derivation (per ActionRisk):
 """
 from __future__ import annotations
 
+from .config import get_risk_config
 from .models import ActionRisk, AssetRisk, RISK_WEIGHTS, RiskLevel, WEIGHT_TO_LEVEL
 
 
-ALL_ASR_DIMS: tuple[str, ...] = (
-    "ConfidentialityImpact",
-    "IntegrityImpact",
-    "AvailabilityImpact",
-    "PrivilegeCriticality",
-    "TrustBoundarySensitivity",
-    "RegulatorySensitivity",
-    "Recoverability",
-    "SystemicDependency",
-)
+# All projection inputs come from data/risk_config.json (section
+# `action_projection` + `dimensions.asset_risk` + `stride`). Resolved once at
+# import; edit the JSON to retune, not this module.
+_cfg = get_risk_config()
 
-_STRIDE_TO_DIM: dict[str, str] = {
-    "Information Disclosure": "ConfidentialityImpact",
-    "Tampering": "IntegrityImpact",
-    "Denial of Service": "AvailabilityImpact",
-    "Elevation of Privilege": "PrivilegeCriticality",
-    "Repudiation": "SystemicDependency",
-    "Spoofing": "TrustBoundarySensitivity",
-}
-
+ALL_ASR_DIMS: tuple[str, ...] = _cfg.asset_dims
+_STRIDE_TO_DIM: dict[str, str] = _cfg.stride_to_asset_dimension
 # Dimensions that always carry SOME weight regardless of action class.
-# Compliance applies to any operation on regulated data; audit/systemic
-# dependency applies to any operation in a connected system.
-_ALWAYS_ON_FLOOR: dict[str, float] = {
-    "RegulatorySensitivity": 0.5,
-    "SystemicDependency": 0.25,
-}
+_ALWAYS_ON_FLOOR: dict[str, float] = _cfg.projection_always_on_floor
+_NORM_DIVISOR: float = _cfg.projection_normalization_divisor
+_MUTATION_AVAILABILITY_FACTOR: float = _cfg.projection_mutation_availability_factor
 
 """
 determines which asset-risk dimensions are relevant to a specific action, and how strongly that action can affect each one 
@@ -72,24 +57,26 @@ def action_dimension_weights(ar: ActionRisk) -> dict[str, float]:
         if dim is not None:
             weights[dim] = max(weights[dim], 1.0)
 
-    mut = RISK_WEIGHTS[ar.Mutation] / 4.0
+    mut = RISK_WEIGHTS[ar.Mutation] / _NORM_DIVISOR
     if mut > 0.0:
         weights["IntegrityImpact"] = max(weights["IntegrityImpact"], mut)
         weights["Recoverability"] = max(weights["Recoverability"], mut)
-        weights["AvailabilityImpact"] = max(weights["AvailabilityImpact"], mut * 0.6)
+        weights["AvailabilityImpact"] = max(
+            weights["AvailabilityImpact"], mut * _MUTATION_AVAILABILITY_FACTOR
+        )
 
-    prop = RISK_WEIGHTS[ar.Propagation] / 4.0
+    prop = RISK_WEIGHTS[ar.Propagation] / _NORM_DIVISOR
     if prop > 0.0:
         weights["SystemicDependency"] = max(weights["SystemicDependency"], prop)
         weights["TrustBoundarySensitivity"] = max(
             weights["TrustBoundarySensitivity"], prop
         )
 
-    priv = RISK_WEIGHTS[ar.PrivilegeSurface] / 4.0
+    priv = RISK_WEIGHTS[ar.PrivilegeSurface] / _NORM_DIVISOR
     if priv > 0.0:
         weights["PrivilegeCriticality"] = max(weights["PrivilegeCriticality"], priv)
 
-    rev = RISK_WEIGHTS[ar.Reversibility] / 4.0
+    rev = RISK_WEIGHTS[ar.Reversibility] / _NORM_DIVISOR
     if rev > 0.0:
         weights["Recoverability"] = max(weights["Recoverability"], rev)
 

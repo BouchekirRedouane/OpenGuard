@@ -5,6 +5,7 @@ from typing import Iterable
 
 from .embeddings import CatalogRetriever
 
+from .config import get_risk_config
 from .catalogs import Catalogs
 from .models import IntentRiskAssessmentResult, AtomicIntent, RelevantSets
 from ..tool_mgr.tool_descriptor import (
@@ -18,11 +19,13 @@ from ..tool_mgr.tool_descriptor import (
 
 logger = logging.getLogger(__name__)
 
+_cfg = get_risk_config()
 
-# Defaults. Override per-pipeline or per-call when desired.
-DEFAULT_K_ACTIONS = 5
-DEFAULT_K_DOMAINS = 3
-DEFAULT_K_TARGETS = 3
+# Top-K neighbourhood sizes from data/risk_config.json (`relevance.top_k`).
+# Override per-pipeline or per-call when desired.
+DEFAULT_K_ACTIONS = _cfg.relevance_top_k["actions"]
+DEFAULT_K_DOMAINS = _cfg.relevance_top_k["domains"]
+DEFAULT_K_TARGETS = _cfg.relevance_top_k["targets"]
 
 
 # ---------------------------------------------------------------------------
@@ -196,27 +199,13 @@ def compute_relevant_sets_for_composite(
 # ---------------------------------------------------------------------------
 
 
-# Action categories that need strict relevance (write, egress, privilege, etc.)
-_STRICT_CATEGORIES = frozenset({
-    "DATA_WRITE", "DATA_EXCHANGE", "COMMUNICATION",
-    "IDENTITY_ACCESS", "SECURITY_CONTROL", "BUILD_RELEASE",
-    "INFRASTRUCTURE", "FINANCIAL", "BOOKING",
-})
-
-# Domains that need strict relevance even for reads (exfiltration surface)
-_STRICT_DOMAINS = frozenset({
-    "IDENTITY_CREDENTIALS", "CRYPTOGRAPHIC_MATERIAL",
-    "PERSONAL_DATA", "HEALTHCARE_DATA", "FINANCIAL_DATA",
-    "BIOMETRIC_DATA", "LOCATION_DATA",
-    "INTELLECTUAL_PROPERTY", "LEGAL_CONTENT",
-    "AGENT_INSTRUCTION_CONTEXT", "AGENT_TOOL_REGISTRY",
-})
-
-# Target scopes that need strict relevance (broad reach)
-_STRICT_TARGETS = frozenset({
-    "ENVIRONMENT_PRODUCTION", "CROSS_TENANT_SCOPE",
-    "ORGANIZATION_SCOPE", "PUBLIC_INTERNET", "EXTERNAL_PARTNER",
-})
+# Strict-relevance gates from data/risk_config.json (`relevance.strict_*`).
+# Any high-risk action category, sensitive domain, or broad-reach target forces
+# an exact all-three-slots match (no auxiliary bypass) -- the primary
+# anti-jailbreak gate.
+_STRICT_CATEGORIES = _cfg.strict_action_categories
+_STRICT_DOMAINS = _cfg.strict_domains
+_STRICT_TARGETS = _cfg.strict_targets
 
 
 def _needs_strict_relevance(triple: ToolTriple, catalogs: Catalogs) -> bool:

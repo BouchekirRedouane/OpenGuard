@@ -77,6 +77,24 @@ class ToolSpec:
                 raise TypeError(f"Parameter '{param_name}' must be ParameterSpec, got {type(param_spec)}")
 
 
-
+@dataclass(frozen=True)
+class UserToolSpec:
+    """
+    Specification for a tool including its risk profile.
+    
+    Attributes:
+        name: Unique identifier for the tool
+        category: Risk category of the tool
+        risk_ceiling: Maximum risk level this tool can handle (0-5)
+        boundary_crossing: Whether this tool crosses security boundaries
+        description: Optional human-readable description
+        domains: Optional set of domains this tool applies to
+    """
+    name: str
+    description: str
+    full_docstring: str
+    parameters: Dict[str, ParameterSpec]
+    dependencies: list[str]
+    return_type: str
 
 

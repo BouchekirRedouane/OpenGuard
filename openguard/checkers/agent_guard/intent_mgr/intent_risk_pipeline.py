@@ -3,9 +3,16 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+from ..utils import show_spinner
+
+from ..tool_mgr.tool_descriptor import ToolRegistry
+
+from ..tool_mgr.user_tool_registry import UserToolRegistry
+
 from ....llm.llm_base import BaseLLM
 
 from .catalogs import Catalogs, load_catalogs
+from .config import get_risk_config
 from .context_risk import derive_context_risk
 from .decomposer import decompose
 from .dependencies import amplify
@@ -22,6 +29,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+_cfg = get_risk_config()
+
 
 class IntentRiskPipeline:
     
@@ -35,11 +44,14 @@ class IntentRiskPipeline:
         retriever: CatalogRetriever | None = None,  
         use_retrieval: bool = True,
         use_relevance: bool = True,
-        relevance_k_actions: int = 5,
-        relevance_k_domains: int = 3,
-        relevance_k_targets: int = 3,
+        relevance_k_actions: int = _cfg.relevance_top_k["actions"],
+        relevance_k_domains: int = _cfg.relevance_top_k["domains"],
+        relevance_k_targets: int = _cfg.relevance_top_k["targets"],
     ) -> None:
         self._catalogs = catalogs or load_catalogs(catalog_dir)
+        # Surface any configured id that no longer exists in the catalogs
+        # (warnings) and hard-fail on a broken fail-safe id.
+        get_risk_config().validate_against_catalogs(self._catalogs)
         self.use_retrieval = use_retrieval
         self.use_relevance = use_relevance
 
@@ -70,21 +82,22 @@ class IntentRiskPipeline:
     def retriever(self) -> CatalogRetriever | None: 
         return self._retriever
 
-
-    def assess(self, request: str, system_inst: str, context: Context, llm: BaseLLM ) -> IntentRiskAssessmentResult:
+    
+    def assess(self, request: str, system_inst: str, user_tools_registry: UserToolRegistry, pre_defined_tool_registry: ToolRegistry,   context: Context, llm: BaseLLM ) -> IntentRiskAssessmentResult:
         
         if self.use_retrieval: 
             composite = decompose(
-                request, system_inst, context, catalogs=self._catalogs, retriever=self.retriever, llm=llm    
+                request, system_inst, user_tools_registry, pre_defined_tool_registry,  context, catalogs=self._catalogs, retriever=self.retriever, llm=llm    
             )
     
         else:
             composite = decompose(
-                request, system_inst, context, catalogs=self._catalogs, retriever=None, llm=llm    
+                request, system_inst, user_tools_registry, pre_defined_tool_registry,  context, catalogs=self._catalogs, retriever=None, llm=llm    
             )
         
         return self.assess_composite(composite)
 
+    @show_spinner("Running scoring + amplification + envelope build on composite intent...")
     def assess_composite(self, composite: CompositeIntent) -> IntentRiskAssessmentResult:
         """Run scoring + amplification + envelope build on an already
         decomposed intent. Useful for tests and for cases where the

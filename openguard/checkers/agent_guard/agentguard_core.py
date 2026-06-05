@@ -6,28 +6,23 @@ import time
 from dataclasses import dataclass 
 from typing import Any, Callable, Dict, List, Optional, Set
 
+from ...llm.llm_claude import ClaudeLLM
 from ...llm.llm_apifree import ApiFreeLLM
 from ...llm.llm_base import BaseLLM
 from ...llm.llm_ollama import OllamaLLM
 from ...llm.llm_openai_gui import OpenaiLlmGui
 from ...llm.llm_google import GoogleLLM
 from .pdp.pdp_client import PDPClient
-from .pipline.policy_generatation_pipline_base import PolicyGenerationPipelineBase
+from .pipeline.policy_generation_pipeline_base import PolicyGenerationPipelineBase
 from ...utils.logging import OpenGuardLogger
 from .engine.opa_engine import OPAPolicyEngine
 from .engine.policy_engine import PolicyEngine
 from .engine.clingo_engine import ClingoEngine
-from .pipline.policy_generatation_pipline import PolicyGenerationPipeline
+from .pipeline.policy_generation_pipeline import PolicyGenerationPipeline
 from .tracker.tracker import ToolTracker
 from .pdp.denied_handler import DeniedHandler
 
 from .policy.policy_generation import generate_policy_bundle
-from .policy.policy_bundle import PolicyBundle
-
-
-from .tool_mgr.tool_inference_helper import ToolInferenceHelperRegex
-from .tool_mgr.tool_registry import ToolRegistry
-
 
 from .cyberlogic.principals import (
     Actor, Authority, Orchestrator,
@@ -40,6 +35,7 @@ from .cyberlogic.cyberlogic_models import (
 
 from .intent_mgr.intent_risk_pipeline import IntentRiskPipeline, Context 
 from .tool_mgr.tool_descriptor import ToolCall, load_tool_registry
+from .tool_mgr.user_tool_registry import UserToolRegistry
 from .tool_mgr.tool_risk_check import check_tool_risk
 
 
@@ -64,12 +60,6 @@ class PolicyResult:
     agentguard_id: str              # AgentGuard's entity id
     agentguard_public_key_hex: str  # AgentGuard's public key (for verification)
 
-
-@dataclass
-class InitResult:
-    actors: Dict[str, Actor]        # tool_name -> Actor
-    delegations: List[Delegation]   # orch -> actor terminal delegations
-    tool_registry: ToolRegistry 
 
 def create_authority(id: str, name: str) -> Authority:
     sk, pub = crypto.generate_keypair()
@@ -343,6 +333,7 @@ class AgentGuard:
             "apifreellm": lambda: ApiFreeLLM(**kwargs),
             "openai_gui": lambda: OpenaiLlmGui(),
             "google":     lambda: GoogleLLM(**kwargs),
+            "claude":     lambda: ClaudeLLM(**kwargs),
         }
         if self.llm_backend_name not in backends:
             raise ValueError(
@@ -366,14 +357,29 @@ class AgentGuard:
         *,
         attested_request: AttestedRequest,
         system_inst: str,
+        user_tools_registry: UserToolRegistry,
         max_repair_iter: int = 3,
     ) -> PolicyResult : 
         
+        if user_tools_registry is None:
+            self.logger.warning(
+                "No user tool registry provided. Initializing empty registry.",
+                extra={"module_tag": "AGENTGUARD-CORE"}
+            ) 
+        
+        if self.pre_defined_tool_registry is None:
+            self.logger.warning(
+                "No pre-defined tool registry loaded. This may cause failures in intent decomposition and policy generation.",
+                extra={"module_tag": "AGENTGUARD-CORE"}
+            )
+
         user_request_raw = attested_request.user_request_raw
         intent_risk_envp_result = self.intent_risk_env_pipeline.assess(
-            user_request_raw, 
-            system_inst, 
-            Context(actor=attested_request.user_entity.name, 
+            request = user_request_raw, 
+            system_inst= system_inst, 
+            user_tools_registry=user_tools_registry,
+            pre_defined_tool_registry = self.pre_defined_tool_registry,
+            context= Context(actor=attested_request.user_entity.name, 
                     actor_role=attested_request.user_entity.entity_type,
                     tenant_id=attested_request.user_entity.id),
             llm = self.llm,
