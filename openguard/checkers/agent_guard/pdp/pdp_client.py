@@ -2,7 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, List
 
 from ....utils.logging import OpenGuardLogger
 from ..utils import show_spinner
@@ -34,6 +34,8 @@ class PDPClient:
         query: str,
         registry: ToolRegistry,
         catalogs: Catalogs,
+        serving_atomic_id: Optional[str] = None,          # NEW
+        completed_atomics: Optional[List[str]] = None,    # NEW
         output_dir: str | Path = "generated",
         *,
         policy_data_manager: Optional[PolicyDataManager] = None,
@@ -69,6 +71,8 @@ class PDPClient:
                 tool_args=tool_args,
                 registry=registry,
                 catalogs=catalogs,
+                serving_atomic_id=serving_atomic_id,      # NEW
+                completed_atomics=completed_atomics,      # NEW
                 actor=actor,
                 actor_country=actor_country,
                 execution_mode=execution_mode,

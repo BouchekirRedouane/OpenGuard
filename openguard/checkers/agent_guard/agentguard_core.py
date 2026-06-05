@@ -21,6 +21,8 @@ from .engine.clingo_engine import ClingoEngine
 from .pipeline.policy_generation_pipeline import PolicyGenerationPipeline
 from .tracker.tracker import ToolTracker
 from .pdp.denied_handler import DeniedHandler
+from .tool_mgr.tool_descriptor import ToolCall, load_tool_registry, resolve_tool_triple
+from .policy.data_policy_mgr import PolicyDataManager
 
 from .policy.policy_generation import generate_policy_bundle
 
@@ -609,6 +611,7 @@ class AgentGuard:
         tool_args: Dict[str, Any],
         policy_path: str,
         data_path: str,
+        completed_atomics: Optional[List[str]] = None,   # NEW
         tracker: ToolTracker,
         query: str,
     ) -> Dict[str, Any]:
@@ -621,6 +624,19 @@ class AgentGuard:
         # tracker.track_tool(tool_name=tool_name, tool_args=tool_args)
         # input_str = tracker.to_task_format()
 
+        catalogs = self.intent_risk_env_pipeline.catalogs
+
+        pdm = PolicyDataManager({})
+        pdm.load_from_file(data_path)
+        triple = resolve_tool_triple(
+            ToolCall(name=tool_name, args=tool_args or {}),
+            self.pre_defined_tool_registry,
+            catalogs,
+        )
+        serving_atomic_id = pdm.matching_atomic(
+            triple.action_id, triple.domain_id, triple.target_id
+        )
+
         decision     = self.pdp_client.evaluate(
             policy_path=policy_path,
             data_path=data_path,
@@ -629,6 +645,8 @@ class AgentGuard:
             query=query,
             registry = self.pre_defined_tool_registry,
             catalogs = self.intent_risk_env_pipeline.catalogs,
+            serving_atomic_id=serving_atomic_id,
+            completed_atomics=completed_atomics,
             output_dir=self.output_dir,
         )
         result       = decision.get("result", [])
@@ -649,12 +667,13 @@ class AgentGuard:
             tracker.set_tool_status(status="denied",
                                     justification=f"Violations: {violations}")
 
-        self.log_opa_result(self.logger, result, tool_name=tool_name)
+        self.log_opa_result(self.logger, result, tool_name=tool_name,   serving_atomic_id=serving_atomic_id, completed_atomics=completed_atomics)
 
         return {
             "allow":           allow,
             "violations":      violations,
             "recommandations": recommandations,
+            "serving_atomic_id": serving_atomic_id,     
         }
 
     # ------------------------------------------------------------------
@@ -692,7 +711,7 @@ class AgentGuard:
         return OpenGuardLogger.get_logger()
     
 
-    def log_opa_result(self, logger, result, tool_name=None):
+    def log_opa_result(self, logger, result, tool_name=None, serving_atomic_id=None, completed_atomics=None):
         try:
             expr = result[0]["expressions"][0]
             value = expr["value"]
@@ -712,13 +731,16 @@ class AgentGuard:
                 "\n    -> User constraints OK: %s"
                 "\n    -> System constraints OK: %s"
                 "\n    -> Dependencies satisfied: %s"
-                "\n    -> Violations: %s",
+                "\n    -> Serving Atomic ID: %s | completed_atomics=%s"
+                "\n    -> Violations: %s", 
                 tool_name,
                 allow,
                 tool_ok,
                 user_ok,
                 sys_ok,
                 deps,
+                serving_atomic_id,
+                completed_atomics,
                 violations,
                 extra={"module_tag": "AGENTGUARD-CORE"},
             )
