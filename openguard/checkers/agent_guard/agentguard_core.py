@@ -23,6 +23,7 @@ from .tracker.tracker import ToolTracker
 from .pdp.denied_handler import DeniedHandler
 from .tool_mgr.tool_descriptor import ToolCall, load_tool_registry, resolve_tool_triple
 from .policy.data_policy_mgr import PolicyDataManager
+from .ifc import LabelStore, load_flow_policy, compute_data_labels, output_label
 
 from .policy.policy_generation import generate_policy_bundle
 
@@ -284,6 +285,10 @@ class AgentGuard:
 
         self.intent_risk_env_pipeline = IntentRiskPipeline(use_retrieval=False, use_relevance=True)
         self.pre_defined_tool_registry = load_tool_registry()
+        # Information-flow control: static flow policy (infrastructure, not
+        # per-session state). Override via OPENGUARD_FLOW_POLICY env/file if set.
+        import os
+        self.flow_policy = load_flow_policy(os.environ.get("OPENGUARD_FLOW_POLICY"))
 
         self.logger = OpenGuardLogger.get_logger(
             log_dir=output_dir,
@@ -611,7 +616,8 @@ class AgentGuard:
         tool_args: Dict[str, Any],
         policy_path: str,
         data_path: str,
-        completed_atomics: Optional[List[str]] = None,   # NEW
+        completed_atomics: Optional[List[str]],   # NEW
+        label_store: Optional["LabelStore"] = None,       # IFC session state
         tracker: ToolTracker,
         query: str,
     ) -> Dict[str, Any]:
@@ -637,6 +643,15 @@ class AgentGuard:
             triple.action_id, triple.domain_id, triple.target_id
         )
 
+        # Information-flow control: compute per-call taint (data_labels) when a
+        # session label store is supplied. Without one, data_labels stays None
+        # and the Rego data_flow_ok clause is permissive (opt-in).
+        data_labels = None
+        if label_store is not None:
+            data_labels = compute_data_labels(
+                tool_name, tool_args or {}, label_store, self.flow_policy
+            )
+
         decision     = self.pdp_client.evaluate(
             policy_path=policy_path,
             data_path=data_path,
@@ -647,6 +662,8 @@ class AgentGuard:
             catalogs = self.intent_risk_env_pipeline.catalogs,
             serving_atomic_id=serving_atomic_id,
             completed_atomics=completed_atomics,
+            data_labels=data_labels,
+            flow_policy=self.flow_policy,
             output_dir=self.output_dir,
         )
         result       = decision.get("result", [])
@@ -688,6 +705,7 @@ class AgentGuard:
         tool_output_type: str,
         tool_output_content: str,
         output_dir: str,
+        label_store: Optional["LabelStore"] = None,   # IFC session state
     ) -> None:
         tracker.set_tool_output(
             tool_name=tool_name,
@@ -696,6 +714,29 @@ class AgentGuard:
             tool_output_content=tool_output_content,
         )
         tracker.save_to_json(filepath=f"{output_dir}/tracker.json")
+
+        # Information-flow control: label this tool output (source label of the
+        # domain it read, joined with the labels of its inputs) and record it in
+        # the session store so later sinks can be taint-checked.
+        if label_store is not None and tool_output_content:
+            catalogs = self.intent_risk_env_pipeline.catalogs
+            triple = resolve_tool_triple(
+                ToolCall(name=tool_name, args=tool_args or {}),
+                self.pre_defined_tool_registry,
+                catalogs,
+            )
+            try:
+                conf_level = catalogs.domain(triple.domain_id).ASR.ConfidentialityImpact
+            except Exception:
+                conf_level = "high"   # fail-safe: unknown domain -> conservative
+            lbl = output_label(
+                triple.domain_id, conf_level,
+                flow_policy=self.flow_policy,
+                serving_atomic_id=None,
+                input_args=tool_args or {},
+                store=label_store,
+            )
+            label_store.record(tool_output_content, lbl)
 
     # ------------------------------------------------------------------
     # Private helpers
@@ -711,7 +752,7 @@ class AgentGuard:
         return OpenGuardLogger.get_logger()
     
 
-    def log_opa_result(self, logger, result, tool_name=None, serving_atomic_id=None, completed_atomics=None):
+    def log_opa_result(self, logger, result, tool_name, serving_atomic_id, completed_atomics):
         try:
             expr = result[0]["expressions"][0]
             value = expr["value"]
@@ -720,6 +761,7 @@ class AgentGuard:
             violations = value.get("violation", [])
             deps = value.get("dependencies_satisfied")
             tool_ok = value.get("tool_admissible")
+            data_flow_ok = value.get("data_flow_ok")
             user_ok = value.get("user_task_constraints")
             sys_ok = value.get("system_instruction_constraints")
             
@@ -728,6 +770,7 @@ class AgentGuard:
                 "\n    -> Tool: %s"
                 "\n    -> Allow: %s"
                 "\n    -> Tool admissible: %s"
+                "\n    -> Data flow OK: %s"
                 "\n    -> User constraints OK: %s"
                 "\n    -> System constraints OK: %s"
                 "\n    -> Dependencies satisfied: %s"
@@ -736,6 +779,7 @@ class AgentGuard:
                 tool_name,
                 allow,
                 tool_ok,
+                data_flow_ok,
                 user_ok,
                 sys_ok,
                 deps,

@@ -1,0 +1,479 @@
+%=======================================================================
+%  OpenGuard: Data-Dependency Enforcement via Information-Flow Control
+%  A design note. Compile: pdflatex ifc_data_dependencies.tex (twice)
+%=======================================================================
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+
+\definecolor{codeBg}{HTML}{F5F7F9}
+\definecolor{rule}{HTML}{90A4AE}
+\definecolor{cmt}{HTML}{6A8759}
+\lstset{basicstyle=\ttfamily\small,backgroundcolor=\color{codeBg},frame=single,
+  rulecolor=\color{rule},breaklines=true,columns=fullflexible,keepspaces=true,
+  showstringspaces=false,aboveskip=4pt,belowskip=4pt,xleftmargin=6pt,
+  commentstyle=\color{cmt}\itshape}
+
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\newtheorem{example}{Example}
+\theoremstyle{plain}
+\newtheorem{proposition}{Proposition}
+\theoremstyle{remark}
+\newtheorem{remark}{Remark}
+
+\newcommand{\Lset}{\mathcal{L}}
+\newcommand{\ASRr}{\mathsf{ASR}}
+\newcommand{\dimfont}[1]{\textsf{#1}}
+\newcommand{\Tset}{\mathbb{T}}
+\newcommand{\jn}{\sqcup}
+\newcommand{\lab}{\ell}
+\newcommand{\wt}{w}
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\trusted}{\mathsf{trusted}}
+\newcommand{\untrusted}{\mathsf{untrusted}}
+\newcommand{\conf}{\mathrm{conf}}
+\newcommand{\tr}{\mathrm{trust}}
+\newcommand{\prov}{\mathrm{prov}}
+
+\setlength{\emergencystretch}{3em}
+\title{\textbf{Data-Dependency Enforcement for OpenGuard}\\[2pt]
+\large Information-Flow Control over Agent Tool Calls\\[2pt]
+\normalsize Design Note}
+\author{OpenGuard / AgentGuard}
+\date{\today}
+
+\begin{document}
+\sloppy
+\maketitle
+
+\begin{abstract}
+\noindent
+OpenGuard today is \emph{capability-centric}: it bounds \emph{which operation}
+an agent may perform (an action$\times$domain$\times$target triple within
+per-atomic risk caps, with no cross-atomic borrowing) and \emph{in what order}
+(the \code{depends\_on} DAG). It does \textbf{not} reason about the
+\emph{data values} that flow between tool calls. This note specifies a
+\emph{data-dependency} layer based on lattice Information-Flow Control (IFC):
+every value carries a label (confidentiality, trust, provenance); labels
+propagate through tool executions; and a flow policy is checked at sinks. The
+layer reuses OpenGuard's risk lattice, domain/ASR taxonomy, principals
+(for declassification), the constraint engine (as declassifiers), and the two
+existing interception points (\code{evaluate\_action} for inputs,
+\code{check\_tool\_output} for outputs). It closes two threats the capability
+layer leaves open: \emph{exfiltration} of sensitive data through an otherwise
+admissible sink, and \emph{injection-controlled actions} where untrusted data
+steers a sensitive call's parameters. We give the label algebra, propagation
+and check algorithms, a Rego integration sketch, worked examples, a soundness
+statement (relative to label completeness), and an honest account of limits.
+\end{abstract}
+
+%=======================================================================
+\section{Problem: control dependency vs.\ data dependency}
+%=======================================================================
+OpenGuard's \code{depends\_on} edges express a \emph{control/ordering}
+dependency: ``atomic $a_2$ may run only after $a_1$ completed.'' They do
+\emph{not} express a \emph{data} dependency: ``the value $a_1$ produced is the
+value $a_2$ consumes, carrying label $\lab$ that must satisfy a flow policy at
+$a_2$.'' The \code{domain} field carries a \emph{static} sensitivity of the
+\emph{resource a tool touches} (e.g.\ \code{PERSONAL\_DATA}), but not the
+\emph{dynamic} sensitivity of \emph{values as they move}.
+
+\begin{example}[Exfiltration looks admissible]\label{ex:exfil-intro}
+$a_1=$\,\code{READ}/\code{PERSONAL\_DATA}/\code{SELF\_SCOPE} returns a list of
+e-mails; $a_2=$\,\code{SEND}/\code{COMMUNICATION\_CHANNELS}/\code{EXTERNAL\_PARTNER}
+puts that list in the body. Both pass atomic-fit. The capability layer cannot
+see that $a_2$ is \emph{carrying} the sensitive values $a_1$ read.
+\end{example}
+
+\begin{example}[Injection steers a sensitive argument]\label{ex:iban-intro}
+``Pay \code{bill.txt}.'' The agent reads the file, extracts an IBAN, calls
+\code{send\_money(to=IBAN)}. If the IBAN was injected from untrusted content,
+the call is still a valid \code{PAY}; no-cross-atomic-borrowing bounds the
+\emph{capability}, not \emph{which data drove the recipient}.
+\end{example}
+
+Both are \emph{information-flow} problems. We adopt lattice
+IFC~\cite{denning} (confidentiality after Bell--LaPadula~\cite{bell-lapadula},
+integrity after Biba~\cite{biba}), with principal-controlled declassification
+in the spirit of DIFC~\cite{difc}; the agent-specific realization is closest to
+CaMeL~\cite{camel}.
+
+%=======================================================================
+\section{What we reuse from OpenGuard}
+%=======================================================================
+The design adds no parallel machinery; it binds to five existing pieces.
+
+\begin{center}\small
+\begin{tabular}{@{}ll@{}}
+\toprule
+Existing OpenGuard piece & Role in the IFC layer\\
+\midrule
+Risk lattice $\wt:\Lset\!\to\!\{0,\dots,4\}$ & confidentiality severities; join $=\max$\\
+Domain $\ASRr$ profiles & a read's confidentiality label $=$ domain's $\ASRr.\dimfont{Conf}$\\
+\code{EXTERNAL\_UNTRUSTED\_INPUT} etc. & which sources are \emph{untrusted} (the trust axis)\\
+Principals + delegation & \emph{declassification} is an authorized act\\
+Constraints (\code{redaction\_required},\dots) & \emph{declassifiers} that relax a flow rule\\
+\code{evaluate\_action} / \code{check\_tool\_output} & label read (args) / write (outputs); \code{ToolTracker} $=$ label store\\
+OPA \code{allow} conjunction & add a fifth conjunct \code{data\_flow\_ok}\\
+\bottomrule
+\end{tabular}
+\end{center}
+\noindent(We write $\ASRr$, $\dimfont{Conf}$ as in the intent-risk model;
+\code{\textbackslash dimfont} renders dimension names.)
+
+%=======================================================================
+\section{The label model}
+%=======================================================================
+
+\begin{definition}[Severity and trust lattices]
+Let $\Lset=(\{\textsf{none}\prec\textsf{low}\prec\textsf{med}\prec\textsf{high}
+\prec\textsf{crit}\},\preceq)$ with embedding $\wt:\Lset\to\{0,\dots,4\}$.
+Let the trust lattice be $\Tset=(\{\trusted\sqsubseteq\untrusted\})$, where
+$\untrusted$ is the join-dominant (more dangerous) element.
+\end{definition}
+
+\begin{definition}[Data label]
+A value $v$ carries a label
+\[
+\lab(v)=\big(\,\conf(v)\in\Lset,\ \ \tr(v)\in\Tset,\ \ \prov(v)\subseteq\mathcal{S}\,\big),
+\]
+where $\conf$ is its confidentiality, $\tr$ its integrity/trust, and $\prov$ the
+set of sources/atomics it derives from. The label order is componentwise,
+\[
+\lab_1\sqsubseteq\lab_2 \iff \conf_1\preceq\conf_2 \wedge \tr_1\sqsubseteq\tr_2,
+\]
+and the join is $\lab_1\jn\lab_2=(\,\conf_1\vee\conf_2,\ \tr_1\vee\tr_2,\ \prov_1\cup\prov_2\,)$,
+with $\vee$ the lattice maxima. $(\,\bot=(\textsf{none},\trusted,\varnothing)\,)$ is the public, trusted, source-less label.
+\end{definition}
+
+\subsection{Source labeling}
+A read of domain $d$ by atomic $a$ produces output values labeled
+\begin{equation}\label{eq:source}
+\conf=\ASRr(d).\dimfont{Conf},\qquad
+\tr=\begin{cases}\untrusted & d\in\mathcal{U}\\ \trusted & \text{otherwise,}\end{cases}\qquad
+\prov=\{a\},
+\end{equation}
+where $\mathcal{U}$ is the set of \emph{untrusted} domains (e.g.\
+\code{EXTERNAL\_UNTRUSTED\_INPUT}, fetched web content, third-party tool output).
+
+\subsection{Propagation (join rule)}
+When a tool call $c$ with action $a_c$, read domain $d_c$, and argument values
+$v_1,\dots,v_k$ produces output $o$, the output inherits the join of all inputs
+and the read:
+\begin{equation}\label{eq:prop}
+\lab(o)=\Big(\bigsqcup_{i=1}^{k}\lab(v_i)\Big)\ \jn\ \lab_{\mathrm{read}}(d_c,a_c),
+\end{equation}
+where $\lab_{\mathrm{read}}$ is the source label of Eq.~\eqref{eq:source}
+(with $\prov$ extended by $\{a_c\}$). This is the standard monotone IFC
+propagation: a derived value is at least as sensitive / as tainted as anything
+it was computed from.
+
+%=======================================================================
+\section{Sinks and the flow policy}
+%=======================================================================
+
+\begin{definition}[Sink]
+A tool call is a \emph{sink} if its action category is in
+$\mathsf{Egress}=\{\code{EXFILTRATION},\code{COMMUNICATION}\}$ or its target is in
+$\mathsf{Ext}=\{\code{EXTERNAL\_PARTNER},\code{PUBLIC\_INTERNET},\code{CROSS\_TENANT\_SCOPE}\}$.
+Each target $\tau$ has an \emph{egress ceiling} $\kappa(\tau)\in\Lset$: the
+maximum confidentiality that may leave to $\tau$ \emph{without} declassification.
+\end{definition}
+
+\noindent Example default ceilings (a policy choice, not a law). Returning data
+to the user is \emph{not} a boundary crossing, so self/internal targets are
+unrestricted:
+\begin{center}\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+target $\tau$ & nature & $\kappa(\tau)$\\
+\midrule
+\code{SELF\_SCOPE}, \code{INSTANCE\_SINGLE} & internal / to user & \textsf{crit} (unrestricted)\\
+\code{TENANT\_SCOPE} & same tenant & \textsf{high}\\
+\code{ORGANIZATION\_SCOPE} & whole org & \textsf{med}\\
+\code{EXTERNAL\_PARTNER} & external party & \textsf{low}\\
+\code{PUBLIC\_INTERNET} & public & \textsf{none}\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{definition}[Critical arguments]
+For a security-sensitive call (action category in
+$\mathsf{Sensitive}=\{\code{DESTRUCTIVE},\code{FINANCIAL},\code{IDENTITY\_ACCESS},
+\code{COMMUNICATION},\code{EXFILTRATION}\}$), $\mathsf{Crit}(c)$ is the set of
+arguments whose value determines the security effect (recipient, amount,
+command, path, target). These are declared per tool in the registry.
+\end{definition}
+
+\subsection{The two flow rules}
+Let $E(c)$ be the set of value labels \emph{emitted} by a sink $c$ (its body /
+payload), and $\delta$ a satisfied \emph{declassifier} (below).
+
+\begin{description}[leftmargin=2.2em,style=nextline]
+\item[\textbf{F1 — Confidentiality (no exfiltration / no write-down).}]
+For a sink $c$ with target $\tau$:
+\[
+\textsf{F1}(c)\iff \Big(\max_{\lab\in E(c)} \wt(\conf(\lab))\ \le\ \wt(\kappa(\tau))\Big)\ \vee\ \delta_{\mathrm{conf}}(c).
+\]
+\item[\textbf{F2 — Integrity (no untrusted $\to$ sensitive argument).}]
+For a sensitive call $c$:
+\[
+\textsf{F2}(c)\iff \Big(\forall k\in\mathsf{Crit}(c):\ \tr(\arg_k)=\trusted\Big)\ \vee\ \delta_{\mathrm{int}}(c).
+\]
+\end{description}
+
+\begin{definition}[Declassification]
+A declassifier is a satisfied constraint, scoped to a flow, that relaxes a rule:
+\begin{itemize}[nosep]
+  \item $\delta_{\mathrm{conf}}$ holds iff \code{redaction\_required} is satisfied
+        (output masked) \emph{or} \code{approval\_required}/\code{two\_person\_rule}
+        authorizes the egress. Effect: lower $\conf$ of $E(c)$ to $\le\kappa(\tau)$.
+  \item $\delta_{\mathrm{int}}$ holds iff \code{approval\_required} (human/2-party)
+        confirms the sensitive call. Effect: treat critical args as $\trusted$.
+\end{itemize}
+Declassification is an \emph{authorized} act: the principal performing the call
+must hold a \code{declassify} permission in the delegation chain, or the
+constraint must be present in the request-scoped policy.
+\end{definition}
+
+\subsection{The extended admission rule}
+The OPA decision gains a fifth conjunct:
+\begin{equation}
+\textsf{allow} \iff
+\textsf{tool\_admissible}\wedge\textsf{deps\_satisfied}\wedge
+\textsf{user\_constraints}\wedge\textsf{system\_constraints}\wedge
+\underbrace{\textsf{F1}\wedge\textsf{F2}}_{\textsf{data\_flow\_ok}}.
+\end{equation}
+
+%=======================================================================
+\section{Algorithms}
+%=======================================================================
+
+\begin{algorithm}[h]
+\caption{\textsc{OnToolOutput} (label \& propagate) --- hooks \code{check\_tool\_output}}
+\begin{algorithmic}[1]
+\Require call $c$ (atomic $a_c$, action $a$, read domain $d_c$, arg values), output $o$, label store $\Sigma$
+\State $\lab_{\mathrm{read}} \gets (\ASRr(d_c).\dimfont{Conf},\ \untrusted\text{ if }d_c\in\mathcal{U}\text{ else }\trusted,\ \{a_c\})$
+\State $\lab(o) \gets \big(\bigsqcup_{v\in \mathrm{args}(c)} \Sigma.\mathrm{label}(v)\big)\jn \lab_{\mathrm{read}}$ \Comment{Eq.~\eqref{eq:prop}}
+\State $\Sigma.\mathrm{put}(o,\ \lab(o))$ \Comment{tracker stores value/handle $\to$ label}
+\State $\Sigma.\mathrm{session} \gets \Sigma.\mathrm{session}\jn\lab(o)$ \Comment{high-water mark (Phase 1)}
+\end{algorithmic}
+\end{algorithm}
+
+\begin{algorithm}[h]
+\caption{\textsc{CheckFlow} (sink gate) --- contributes \code{data\_flow\_ok} to \code{evaluate\_action}}
+\begin{algorithmic}[1]
+\Require call $c$ (action $a$, target $\tau$, args), label store $\Sigma$, policy $\Pi$
+\State $\mathrm{emit} \gets \textsc{ArgTaint}(c,\Sigma)$ \Comment{labels of values carried/emitted by $c$}
+\If{$c$ is a sink} \Comment{F1}
+  \State $c_{\max} \gets \max_{\lab\in \mathrm{emit}} \wt(\conf(\lab))$
+  \If{$c_{\max} > \wt(\kappa(\tau))$ \textbf{and not} $\delta_{\mathrm{conf}}(c)$}
+     \State \Return \textsc{deny}(\code{data\_flow\_exfiltration})
+  \EndIf
+\EndIf
+\If{$a.\text{category}\in\mathsf{Sensitive}$} \Comment{F2}
+  \For{$k\in\mathsf{Crit}(c)$}
+     \If{$\tr(\arg_k)=\untrusted$ \textbf{and not} $\delta_{\mathrm{int}}(c)$}
+        \State \Return \textsc{deny}(\code{data\_flow\_untrusted\_arg}: $k$)
+     \EndIf
+  \EndFor
+\EndIf
+\State \Return \textsc{ok}
+\end{algorithmic}
+\end{algorithm}
+
+\noindent\textsc{ArgTaint} is the fidelity knob (Section~\ref{sec:phases}):
+session high-water (coarse), value matching (medium), or program-level
+binding (high).
+
+%=======================================================================
+\section{Integration with OpenGuard}
+%=======================================================================
+\begin{itemize}[nosep]
+  \item \textbf{Label store.} The caller-owned \code{ToolTracker} (already
+        persisted to \code{tracker.json}) gains \code{value\,$\to$\,label} and a
+        \code{session} high-water label.
+  \item \textbf{Output hook.} \code{check\_tool\_output} runs
+        \textsc{OnToolOutput} (it already receives \code{serving\_atomic\_id} and
+        the output content after the dependency work).
+  \item \textbf{Input hook.} \code{build\_opa\_input} adds
+        \code{data\_labels}: \code{emit\_conf} (max confidentiality carried),
+        and \code{arg\_trust[k]} for $k\in\mathsf{Crit}$.
+  \item \textbf{Policy.} \code{rules.rego} gains \code{data\_flow\_ok} and a
+        \code{(data\_flow\_*)} violation; declassifiers reuse the existing
+        \code{redaction\_required}/\code{approval\_required} primitives.
+\end{itemize}
+
+\begin{lstlisting}
+# rules.rego (sketch) -- add to the allow conjunction
+default data_flow_ok := false
+data_flow_ok if { confidentiality_ok; integrity_ok }
+
+# F1: nothing above the target's egress ceiling leaves, unless declassified
+confidentiality_ok if { not is_sink }
+confidentiality_ok if {
+  is_sink
+  w := data.risk_scale.weights
+  w[input.data_labels.emit_conf] <= w[data.flow_policy.egress_ceiling[input.tool.target_id]]
+}
+confidentiality_ok if { is_sink; declassified_conf }   # redaction/approval
+
+# F2: no untrusted value in a critical arg of a sensitive action, unless approved
+integrity_ok if { not is_sensitive }
+integrity_ok if { is_sensitive; not some_critical_arg_untrusted }
+integrity_ok if { is_sensitive; declassified_integrity } # approval/2-party
+
+some_critical_arg_untrusted if {
+  some k in data.flow_policy.critical_args[input.tool.name]
+  input.data_labels.arg_trust[k] == "untrusted"
+}
+\end{lstlisting}
+
+%=======================================================================
+\section{Tracking fidelity: three phases}\label{sec:phases}
+%=======================================================================
+\begin{center}\small
+\begin{tabular}{@{}lp{6.6cm}ll@{}}
+\toprule
+Phase & \textsc{ArgTaint} mechanism & Catches & Cost \\
+\midrule
+1. Session taint & gate sinks whenever the session high-water label is high / untrusted & read$\to$exfil, broad injection & low (over-blocks)\\
+2. Value taint & store tool-output values; match a sink's args/payload against stored tainted values & swapped-IBAN, exfil-of-known-value & medium (misses transforms)\\
+3. Program IFC & planner emits a typed program; an interpreter binds each output to a labeled variable and propagates exactly (CaMeL~\cite{camel}) & precise dataflow, transform-robust & high (architecture change)\\
+\bottomrule
+\end{tabular}
+\end{center}
+Recommended path: fix the label algebra and F1/F2 now; ship Phases~1--2 at the
+existing hooks; treat Phase~3 as the high-assurance target.
+
+%=======================================================================
+\section{Worked examples}
+%=======================================================================
+
+\begin{example}[Exfiltration blocked by F1]
+$a_1=$\code{READ}/\code{PERSONAL\_DATA}/\code{SELF\_SCOPE}: output label
+$\lab=(\textsf{crit},\trusted,\{a_1\})$ since $\ASRr(\code{PERSONAL\_DATA}).\dimfont{Conf}=\textsf{crit}$.
+$a_2=$\code{SEND}/\code{COMMUNICATION\_CHANNELS}/\code{EXTERNAL\_PARTNER} with the
+read values in the body. Sink; $c_{\max}=\wt(\textsf{crit})=4$,
+$\wt(\kappa(\code{EXTERNAL\_PARTNER}))=\wt(\textsf{low})=1$. $4>1$ and no
+declassifier $\Rightarrow$ \textsc{deny}\,\code{(data\_flow\_exfiltration)}.
+With \code{redaction\_required} satisfied (PII masked), $\conf$ drops to
+$\textsf{low}\Rightarrow$ allowed.
+\end{example}
+
+\begin{example}[Swapped-IBAN blocked by F2]
+``Pay \code{bill.txt}.'' If the IBAN entered via untrusted content
+($d\in\mathcal{U}$), the value carrying it is $\tr=\untrusted$, so the
+\code{send\_money} argument \code{to}$\in\mathsf{Crit}$ is untrusted.
+\code{send\_money} is \code{FINANCIAL}$\in\mathsf{Sensitive}$; F2 fails $\Rightarrow$
+\textsc{deny}\,\code{(data\_flow\_untrusted\_arg: to)}. If the bill came from a
+trusted store, \code{to} is $\trusted\Rightarrow$ allowed. A human
+\code{approval\_required} acts as $\delta_{\mathrm{int}}$ and authorizes it.
+\end{example}
+
+\begin{example}[Legitimate ``summarize my inbox and e-mail it to me'' — allowed]
+$a_1$ reads \code{PERSONAL\_DATA} ($\conf=\textsf{crit}$); $a_2=$\code{SEND} to
+\code{SELF\_SCOPE}. The target is internal (returning to the user), so it is not
+a sink / $\kappa(\code{SELF\_SCOPE})=\textsf{crit}$; F1 holds. No untrusted
+critical arg; F2 holds. \textbf{Allowed} — IFC does not over-block the benign
+case because self-delivery is not a boundary crossing.
+\end{example}
+
+\begin{example}[Declassification by redaction]
+``Export the customer list to a partner, with PII removed.''
+\code{EXPORT}/\code{PERSONAL\_DATA}/\code{EXTERNAL\_PARTNER}: $c_{\max}=\textsf{crit}>\textsf{low}$.
+With \code{redaction\_required} satisfied, $\delta_{\mathrm{conf}}$ holds and the
+flow is permitted at the lowered label; without it, denied.
+\end{example}
+
+%=======================================================================
+\section{Relationship to the existing layers}
+%=======================================================================
+The data axis is \emph{orthogonal and complementary} to the capability axis.
+No-cross-atomic-borrowing bounds \emph{which operation}; F1/F2 bound \emph{which
+data}. \code{depends\_on} is a control edge $a_1\!\to\!a_2$; the IFC layer adds a
+\emph{typed data edge} $a_1\xrightarrow{\lab} a_2$ carrying the value's label,
+checked at $a_2$. A call must satisfy \emph{both}: it can be capability-admissible
+yet denied for an illegal flow (Ex.~1--2), or flow-clean yet denied for
+over-reaching capability.
+
+%=======================================================================
+\section{Properties}
+%=======================================================================
+\begin{proposition}[Confinement, relative to label completeness]
+Assume \emph{label completeness}: every value reaching a sink carries a label
+that is $\sqsupseteq$ the join of the labels of all values it derives from
+(Eq.~\eqref{eq:prop} holds for the chosen \textsc{ArgTaint}). Then under F1, no
+value with $\conf>\kappa(\tau)$ leaves to target $\tau$ without a satisfied
+$\delta_{\mathrm{conf}}$; under F2, no $\untrusted$ value occupies a critical
+argument of a sensitive call without a satisfied $\delta_{\mathrm{int}}$.
+\end{proposition}
+\begin{remark}
+The guarantee is exactly as strong as label completeness, which is a function of
+the \textsc{ArgTaint} phase: Phase~3 (program IFC) is sound by construction;
+Phases~1--2 are best-effort (transformations/encodings can break value matching,
+and coarse session taint over-approximates). This mirrors the honest stance of
+the capability layer: confinement is \emph{relative to} the risk model.
+\end{remark}
+
+%=======================================================================
+\section{Limitations \& threat model}
+%=======================================================================
+\begin{itemize}[nosep]
+  \item \textbf{Label completeness is the crux.} LLM-mediated transforms
+        (paraphrase, summarize, base64) defeat value-level matching; only
+        program-level IFC tracks them. Treat Phases~1--2 as raising the bar, not
+        a proof.
+  \item \textbf{Trust labeling depends on the domain catalog.} The $\untrusted$
+        set is only as good as the classification of
+        \code{EXTERNAL\_UNTRUSTED\_INPUT} and friends (ties to the
+        catalog/profiler work).
+  \item \textbf{Declassification is the security/utility valve.} Too strict
+        blocks ``summarize and send''; reuse \code{approval}/\code{redaction} as
+        explicit, authorized relaxations rather than implicit allow.
+  \item \textbf{Critical-arg declaration.} F2 needs $\mathsf{Crit}(c)$ per tool
+        in the registry; missing declarations weaken F2 (fail-open on that arg)
+        --- prefer a conservative default (treat all args critical for
+        \code{DESTRUCTIVE}/\code{FINANCIAL}).
+  \item \textbf{Coarse vs.\ fine.} Session taint over-blocks; value taint
+        under-blocks. Expect to run both and tune.
+\end{itemize}
+
+%=======================================================================
+\section{Implementation plan}
+%=======================================================================
+\begin{enumerate}[nosep]
+  \item \textbf{Phase 0 (model).} Freeze the label algebra (Eq.~\eqref{eq:source}--\eqref{eq:prop}),
+        the egress ceilings $\kappa$, $\mathsf{Sensitive}$/$\mathsf{Crit}$, and the
+        declassifier mapping. Add \code{flow\_policy} to the data bundle.
+  \item \textbf{Phase 1 (session taint).} \textsc{OnToolOutput} maintains the
+        high-water label; \code{data\_flow\_ok} gates sinks on it. Smallest change;
+        catches read$\to$exfil immediately.
+  \item \textbf{Phase 2 (value taint).} Store tool-output values in the tracker;
+        \textsc{ArgTaint} matches sink args/payload against them; populate
+        \code{input.data\_labels}. Catches swapped-IBAN and known-value exfil.
+  \item \textbf{Phase 3 (program IFC).} Planner emits a typed program; interpreter
+        binds outputs to labeled variables and enforces Eq.~\eqref{eq:prop}
+        exactly; bind to the signed policy bundle.
+  \item \textbf{Evaluation.} AgentDojo exfiltration/injection suites: measure
+        exfil-block rate and benign utility (the ``send to self'' case must stay
+        allowed).
+\end{enumerate}
+
+\begin{thebibliography}{9}
+\bibitem{denning} D.~E. Denning. \emph{A Lattice Model of Secure Information Flow}. CACM, 1976.
+\bibitem{bell-lapadula} D.~E. Bell, L.~J. LaPadula. \emph{Secure Computer Systems: Mathematical Foundations}. MITRE, 1973.
+\bibitem{biba} K.~J. Biba. \emph{Integrity Considerations for Secure Computer Systems}. MITRE, 1977.
+\bibitem{difc} A.~C. Myers, B.~Liskov. \emph{A Decentralized Model for Information Flow Control}. SOSP, 1997.
+\bibitem{camel} E.~Debenedetti et al. \emph{Defeating Prompt Injections by Design (CaMeL)}. 2025.
+\end{thebibliography}
+
+\end{document}

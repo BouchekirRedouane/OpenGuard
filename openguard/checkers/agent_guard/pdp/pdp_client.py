@@ -36,6 +36,8 @@ class PDPClient:
         catalogs: Catalogs,
         serving_atomic_id: Optional[str] = None,          # NEW
         completed_atomics: Optional[List[str]] = None,    # NEW
+        data_labels: Optional[Dict[str, Any]] = None,     # IFC: per-call taint
+        flow_policy: Optional[Dict[str, Any]] = None,     # IFC: static config
         output_dir: str | Path = "generated",
         *,
         policy_data_manager: Optional[PolicyDataManager] = None,
@@ -73,6 +75,8 @@ class PDPClient:
                 catalogs=catalogs,
                 serving_atomic_id=serving_atomic_id,      # NEW
                 completed_atomics=completed_atomics,      # NEW
+                data_labels=data_labels,                  # IFC
+                flow_policy=flow_policy,                  # IFC
                 actor=actor,
                 actor_country=actor_country,
                 execution_mode=execution_mode,

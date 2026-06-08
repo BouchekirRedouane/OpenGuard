@@ -27,6 +27,9 @@ def build_opa_input(
     rollback_plan_id: Optional[str] = None,
     mfa_assertion: Optional[Dict[str, Any]] = None,
     preflight_results: Optional[Dict[str, Dict[str, Any]]] = None,
+    # --- information-flow control (data-dependency) ---
+    data_labels: Optional[Dict[str, Any]] = None,
+    flow_policy: Optional[Dict[str, Any]] = None,
     # --- optional auto-detection of serving_atomic_id ---
     policy_data_manager: Optional[Any] = None,
     extra: Optional[Dict[str, Any]] = None,
@@ -95,6 +98,14 @@ def build_opa_input(
     # Pre-flight results -- keyed by constraint._id for unambiguous match.
     if preflight_results:
         payload["preflight_results"] = dict(preflight_results)
+
+    # Information-flow control. `flow_policy` is static config the Rego reads;
+    # `data_labels` is the per-call taint. When data_labels is absent the Rego
+    # `data_flow_ok` clause is permissive (opt-in / backward compatible).
+    if flow_policy is not None:
+        payload["flow_policy"] = dict(flow_policy)
+    if data_labels is not None:
+        payload["data_labels"] = dict(data_labels)
 
     if extra:
         for k, v in extra.items():

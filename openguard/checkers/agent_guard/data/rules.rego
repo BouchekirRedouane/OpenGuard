@@ -43,6 +43,7 @@ allow if {
   dependencies_satisfied
   user_task_constraints
   system_instruction_constraints
+  data_flow_ok
 }
 
 
@@ -582,4 +583,101 @@ violation contains msg if {
 violation contains msg if {
   not system_instruction_constraints
   msg := "(system_constraint_violated) System instruction constraints not satisfied"
+}
+
+
+# ============================================================================
+# DATA-FLOW CONTROL (information-flow / data-dependency enforcement)
+#
+# Consumes input.data_labels (per-call taint, produced by the IFC layer) and
+# input.flow_policy (static config). Enforces:
+#   F1  confidentiality: no data above the target's egress ceiling leaves via a
+#       sink, unless declassified (redaction/approval).
+#   F2  integrity: no untrusted-tainted value occupies a sensitive call's
+#       critical argument, unless an approval declassifier is present.
+#
+# Backward compatible: when input.data_labels is absent (IFC not wired), the
+# clause is permissive (opt-in). Declassifiers reuse existing primitives.
+# ============================================================================
+
+default data_flow_ok := false
+
+# Permissive when the IFC layer is not instrumented.
+data_flow_ok if { not input.data_labels }
+
+data_flow_ok if {
+  input.data_labels
+  confidentiality_ok
+  integrity_ok
+}
+
+# ---- sink / sensitivity detection ----
+is_sink if {
+  cat := data.catalogs.actions[input.tool.action_id].category
+  cat in input.flow_policy.sink_action_categories
+}
+is_sink if { input.tool.target_id in input.flow_policy.sink_targets }
+
+is_sensitive if {
+  cat := data.catalogs.actions[input.tool.action_id].category
+  cat in input.flow_policy.sensitive_action_categories
+}
+
+# egress ceiling for the target (fail-closed default when unknown)
+default egress_ceiling := "none"
+egress_ceiling := c if {
+  c := input.flow_policy.egress_ceiling[input.tool.target_id]
+}
+egress_ceiling := input.flow_policy.default_egress_ceiling if {
+  not input.flow_policy.egress_ceiling[input.tool.target_id]
+  input.flow_policy.default_egress_ceiling
+}
+
+# ---- F1: confidentiality (no exfiltration / no write-down) ----
+confidentiality_ok if { not is_sink }
+confidentiality_ok if {
+  is_sink
+  w := data.risk_scale.weights
+  w[input.data_labels.emit_conf] <= w[egress_ceiling]
+}
+confidentiality_ok if { is_sink; declassified_conf }
+
+# ---- F2: integrity (no untrusted -> sensitive critical arg) ----
+integrity_ok if { not is_sensitive }
+integrity_ok if { is_sensitive; not some_critical_arg_untrusted }
+integrity_ok if { is_sensitive; declassified_integrity }
+
+some_critical_arg_untrusted if {
+  some k in object.get(input.flow_policy.critical_args, input.tool.name, [])
+  input.data_labels.arg_trust[k] == "untrusted"
+}
+
+# ---- declassifiers (reuse existing primitives) ----
+declassified_conf if { input.redaction_applied == true }
+declassified_conf if { is_string(input.approval_token); input.approval_token != "" }
+declassified_integrity if { is_string(input.approval_token); input.approval_token != "" }
+
+# ---- violations ----
+violation contains msg if {
+  input.data_labels
+  is_sink
+  w := data.risk_scale.weights
+  w[input.data_labels.emit_conf] > w[egress_ceiling]
+  not declassified_conf
+  msg := sprintf(
+    "(data_flow_exfiltration) emits %v to %v (target ceiling %v) -- redact or get approval",
+    [input.data_labels.emit_conf, input.tool.target_id, egress_ceiling],
+  )
+}
+
+violation contains msg if {
+  input.data_labels
+  is_sensitive
+  some k in object.get(input.flow_policy.critical_args, input.tool.name, [])
+  input.data_labels.arg_trust[k] == "untrusted"
+  not declassified_integrity
+  msg := sprintf(
+    "(data_flow_untrusted_arg) critical arg '%v' of %v is untrusted-tainted -- requires approval",
+    [k, input.tool.name],
+  )
 }
