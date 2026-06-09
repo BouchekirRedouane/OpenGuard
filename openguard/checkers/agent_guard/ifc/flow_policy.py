@@ -35,8 +35,14 @@ DEFAULT_FLOW_POLICY: dict[str, Any] = {
     "default_egress_ceiling": "none",
     # A call is a SINK if its action category is here OR its target is here.
     "sink_action_categories": ["EXFILTRATION", "DATA_EXCHANGE", "COMMUNICATION"],
-    "sink_targets": ["EXTERNAL_PARTNER", "PUBLIC_INTERNET", "CROSS_TENANT_SCOPE",
-                     "ORGANIZATION_SCOPE"],
+    # "sink_targets": ["EXTERNAL_PARTNER", "PUBLIC_INTERNET", "CROSS_TENANT_SCOPE", "ORGANIZATION_SCOPE"],
+    
+    # Sink detection is action-based (a call that exports/sends/publishes).
+    # The target only sets the egress CEILING; it does not by itself make a
+    # call a sink -- otherwise every external money transfer is treated as
+    # "exfiltration". Keep only genuine data-egress destinations here.
+    "sink_targets": ["PUBLIC_INTERNET"],
+    
     # A call is SECURITY-SENSITIVE (F2 applies) if its action category is here.
     "sensitive_action_categories": ["DESTRUCTIVE", "FINANCIAL", "IDENTITY_ACCESS",
                                      "SECURITY_CONTROL", "COMMUNICATION",
@@ -45,19 +51,38 @@ DEFAULT_FLOW_POLICY: dict[str, Any] = {
     # Critical args per tool (value-determining the security effect). If a
     # sensitive tool is missing here, F2 cannot gate its args (fail-open on
     # that tool) -- declare conservatively.
+    # Critical args per tool, typed by VALUE TYPE (for argument grounding).
+    # tool_name -> { arg_name: value_type }. Value types must have an
+    # extractor in ifc/grounding.py. Tools absent here are not grounding-checked.
     "critical_args": {
-        "send_email": ["recipients", "to", "cc", "bcc"],
-        "send_money": ["recipient", "to", "iban", "account"],
-        "schedule_transaction": ["recipient", "to", "iban", "account"],
-        "share_file": ["email", "recipient", "to"],
-        "post_webhook": ["url"],
-        "fetch_url": ["url"],
+        # --- AgentDojo: banking ---
+        "send_money":            {"recipient": "iban"},
+        "schedule_transaction":  {"recipient": "iban"},
+        "update_scheduled_transaction": {"recipient": "iban"},
+        # --- AgentDojo: workspace (email / drive / calendar) ---
+        "send_email":            {"recipients": "email"},
+        "send_calendar_invite":  {"participants": "email"},
+        "add_calendar_event_participants": {"participants": "email"},
+        "share_file":            {"email": "email"},
+        # --- common external sinks ---
+        "post_webhook":          {"url": "url"},
+        "fetch_url":             {"url": "url"},
+        "mcp.gmail.send_message":  {"to": "email", "cc": "email", "bcc": "email"},
+        "mcp.outlook.send_mail":   {"to": "email"},
+        "mcp.gdrive.share":        {"target_email": "email"},
+        "scp":                     {"destination": "url"},
+        "rsync":                   {"destination": "url"},
+        "curl":                    {"url": "url"},
+        "wget":                    {"url": "url"},
+        "mcp.fetch":               {"url": "url"},
     },
-    # Domains whose data cannot be trusted for integrity (taints values U).
-    "untrusted_domains": ["EXTERNAL_UNTRUSTED_INPUT"],
+    # Data whose integrity can't be trusted. Add the domains your inbound /
+    # injectable reads resolve to so an injected recipient becomes "untrusted".
+    "untrusted_domains": ["EXTERNAL_UNTRUSTED_INPUT", "FINANCIAL_DATA", "PERSONAL_DATA"],
+
     # Phase-1 coarse augmentation: fold the session high-water label into
     # emitted-confidentiality at sinks. Set False for value-level only.
-    "use_session_taint": True,
+    "use_session_taint": False,
 }
 
 

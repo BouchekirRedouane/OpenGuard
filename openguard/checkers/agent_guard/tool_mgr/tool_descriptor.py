@@ -212,6 +212,13 @@ def _pick_max_risk(target_ids: Iterable[str], catalogs: Catalogs) -> str:
     return max(candidates, key=lambda t: _sr_max_weight(t, catalogs))
 
 
+
+
+def critical_args(self, name: str) -> dict[str, str]:
+    entry = self.lookup(name) or {}
+    return dict(entry.get("critical_args", {}))
+
+
 # ---------------------------------------------------------------------------
 # target_from kinds
 # ---------------------------------------------------------------------------

@@ -19,6 +19,7 @@ from ..intent_mgr.models import (
 )
 from ..intent_mgr.projection import project_asr_as_levels
 
+from ..ifc.grounding import extract_authorized_values
 
 logger = logging.getLogger(__name__)
 

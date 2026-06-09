@@ -43,7 +43,7 @@ def compute_data_labels(
         emit = emit.join(store.session)
 
     # --- per-critical-arg trust: value-level only (precise; no session) ---
-    critical = flow_policy.get("critical_args", {}).get(tool_name, [])
+    critical = list(flow_policy.get("critical_args", {}).get(tool_name, {}).keys())
     arg_trust: dict[str, str] = {}
     for k in critical:
         if k not in (tool_args or {}):
