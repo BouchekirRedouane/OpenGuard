@@ -26,6 +26,7 @@ from .policy.data_policy_mgr import PolicyDataManager
 from .ifc import LabelStore, load_flow_policy, compute_data_labels, output_label
 from .ifc.grounding import build_grounding_constraints, normalize as ground_normalize
 from .ifc.trust_ledger import TrustLedger
+from .ifc.redecomposition import detect_delegation, should_redecompose
 
 from .policy.policy_generation import generate_policy_bundle
 
@@ -294,6 +295,14 @@ class AgentGuard:
         # Learned, per-user trusted values (approved payees/recipients/URLs).
         # File-backed and customizable; override path via OPENGUARD_TRUST_LEDGER.
         self.trust_ledger = TrustLedger(os.environ.get("OPENGUARD_TRUST_LEDGER"))
+        # Autonomy posture: how UNCERTAIN denials are handled (see flow_policy).
+        self.autonomy = self._resolve_autonomy(
+            self.flow_policy.get("autonomy", {}) or {},
+            env_mode=os.environ.get("OPENGUARD_AUTONOMY"),
+        )
+        self.logger_autonomy_note = self.autonomy["mode"]
+        # Delegation-to-content descriptor for option (b); set at policy gen.
+        self.request_delegation = None
 
         self.logger = OpenGuardLogger.get_logger(
             log_dir=output_dir,
@@ -386,6 +395,10 @@ class AgentGuard:
             )
 
         user_request_raw = attested_request.user_request_raw
+        # Detect whether the request delegates action-selection to a named
+        # source (option B trigger). Detection only ENABLES re-decomposition;
+        # the trust gate in maybe_redecompose authorizes it.
+        self.request_delegation = detect_delegation(user_request_raw)
         intent_risk_envp_result = self.intent_risk_env_pipeline.assess(
             request = user_request_raw, 
             system_inst= system_inst, 
@@ -725,8 +738,9 @@ class AgentGuard:
         allow        = value_dict.get("allow")
         violations   = value_dict.get("violation")
         # Escalation is computed in Python (NOT Rego) so the ASP/clingo formal
-        # verifier -- which translates rules.rego -- is unaffected.
-        approval_required, pending_grounding = self._compute_approval(
+        # verifier -- which translates rules.rego -- is unaffected. The autonomy
+        # mode gates whether/how an uncertain denial is escalated.
+        approval_required, pending_grounding, escalation_kind = self._compute_approval(
             pdm, tool_name, tool_args or {}, value_dict, violations or []
         )
 
@@ -748,11 +762,16 @@ class AgentGuard:
             "violations":      violations,
             "recommandations": recommandations,
             "serving_atomic_id": serving_atomic_id,
-            # Escalation: True iff the ONLY blocker is an approval-mode grounding
-            # constraint (AgentGuard is unsure -> ask the user). pending_grounding
-            # lists {tool, arg, type, values} the user must approve.
+            # Escalation: True iff AgentGuard is UNSURE (per the autonomy mode).
+            # escalation_kind in {None,"grounding","content_action"} tells the
+            # caller what to prompt for. pending_grounding lists the ungrounded
+            # {tool,arg,type,values}. autonomy_mode + redecomposition_allowed let
+            # the caller apply option (b) re-decomposition in autonomous mode.
             "approval_required": approval_required,
             "pending_grounding": pending_grounding,
+            "escalation_kind": escalation_kind,
+            "autonomy_mode": self.autonomy["mode"],
+            "redecomposition_allowed": self.autonomy["redecomposition_enabled"],
         }
 
     # ------------------------------------------------------------------
@@ -809,6 +828,34 @@ class AgentGuard:
     # only blocker is an approval-mode argument_grounding constraint.
     # ------------------------------------------------------------------
 
+    # Autonomy presets (most -> least restrictive). A preset can be overridden
+    # per-toggle in flow_policy.json (a non-null value wins over the preset).
+    _AUTONOMY_PRESETS = {
+        "strict":     {"escalate_ungrounded": False, "escalate_content_actions": False, "redecomposition": False},
+        "guarded":    {"escalate_ungrounded": True,  "escalate_content_actions": True,  "redecomposition": False},
+        "autonomous": {"escalate_ungrounded": True,  "escalate_content_actions": True,  "redecomposition": True},
+    }
+
+    @classmethod
+    def _resolve_autonomy(cls, cfg: Dict[str, Any], *, env_mode: Optional[str] = None) -> Dict[str, Any]:
+        mode = (env_mode or cfg.get("mode") or "guarded").lower()
+        preset = cls._AUTONOMY_PRESETS.get(mode, cls._AUTONOMY_PRESETS["guarded"])
+
+        def pick(key, preset_val):
+            v = cfg.get(key)
+            return preset_val if v is None else bool(v)
+
+        redec_cfg = cfg.get("redecomposition", {}) or {}
+        return {
+            "mode": mode,
+            "escalate_ungrounded": pick("escalate_ungrounded", preset["escalate_ungrounded"]),
+            "escalate_content_actions": pick("escalate_content_actions", preset["escalate_content_actions"]),
+            "redecomposition_enabled": (preset["redecomposition"]
+                                        if redec_cfg.get("enabled") is None
+                                        else bool(redec_cfg.get("enabled"))),
+            "redecomposition": redec_cfg,
+        }
+
     @staticmethod
     def _is_grounding_message(msg: str) -> bool:
         return msg.startswith("(ungrounded_argument)") or "argument_grounding" in msg
@@ -821,20 +868,25 @@ class AgentGuard:
         value_dict: Dict[str, Any],
         violations: List[str],
     ) -> tuple:
+        """Return (approval_required, pending_grounding, escalation_kind).
+
+        Gated by the autonomy mode:
+          * strict     -> never escalate (hard deny everything uncertain)
+          * guarded    -> escalate ungrounded critical args AND content-defined
+                          off-task actions to the human (no content -> planner)
+          * autonomous -> same escalation, plus re-decomposition is permitted
+                          (the caller acts on redecomposition_allowed).
+        escalation_kind in {None, "grounding", "content_action"}.
+        """
         if value_dict.get("allow"):
-            return False, []
+            return False, [], None
+        if self.autonomy["mode"] == "strict":
+            return False, [], None          # fail-closed: never ask
 
-        other_gates_ok = (
-            bool(value_dict.get("tool_admissible"))
-            and bool(value_dict.get("dependencies_satisfied"))
-            and bool(value_dict.get("data_flow_ok"))
-            and bool(value_dict.get("system_instruction_constraints"))
-        )
-        # Any violation that is NOT about grounding => confirmed (hard) denial.
-        nongrounding_violation = any(
-            not self._is_grounding_message(m) for m in violations
-        )
+        has_not_relevant = any(m.startswith("(not_relevant)") for m in violations)
+        has_data_flow_viol = any(m.startswith("(data_flow_") for m in violations)
 
+        # approval-mode grounding shortfalls for THIS tool
         pending: List[Dict[str, Any]] = []
         hard_grounding = False
         for c in (getattr(pdm, "required_constraints", None) or []):
@@ -853,13 +905,116 @@ class AgentGuard:
                 else:
                     hard_grounding = True
 
-        approval_required = (
-            other_gates_ok
-            and not nongrounding_violation
-            and not hard_grounding
-            and len(pending) > 0
+        data_flow_ok = bool(value_dict.get("data_flow_ok"))
+        system_ok = bool(value_dict.get("system_instruction_constraints"))
+
+        # (c-i) grounding escalation: tool admissible, only an approval-mode
+        #       grounding shortfall blocks it.
+        if (self.autonomy["escalate_ungrounded"]
+                and bool(value_dict.get("tool_admissible"))
+                and bool(value_dict.get("dependencies_satisfied"))
+                and data_flow_ok and system_ok
+                and not hard_grounding and not has_not_relevant
+                and not has_data_flow_viol and len(pending) > 0):
+            return True, pending, "grounding"
+
+        # (c-ii) content-defined off-task action: tool is not_relevant (its
+        #        action set came from content, not the request), and nothing
+        #        else hard is blocking. Human decides; content never touched
+        #        the planner.
+        if (self.autonomy["escalate_content_actions"]
+                and has_not_relevant
+                and data_flow_ok and system_ok
+                and not has_data_flow_viol and not hard_grounding):
+            return True, pending, "content_action"
+
+        return False, pending, None
+
+    # ------------------------------------------------------------------
+    # Option (b): authorized re-decomposition from a named, trusted source
+    # (source-agnostic: email/file/message/ticket/...). Only in autonomous
+    # mode, only for a source matching what the user named, only if the source
+    # passes the trust gate. Extends the signed envelope with new atomics.
+    # ------------------------------------------------------------------
+
+    def maybe_redecompose(
+        self,
+        *,
+        source: Any,                       # ifc.redecomposition.Source
+        instructions: str,
+        data_path: str,
+        user_tools_registry: Any = None,
+        system_inst: str = "",
+    ) -> List[str]:
+        """If authorized, re-decompose `instructions` (the content of a trusted,
+        user-named source) into new atomics and merge them into the bundle at
+        `data_path`. Returns the ids of atomics added (empty if not authorized
+        or on failure). Safe: any failure is non-fatal."""
+        if not self.autonomy.get("redecomposition_enabled"):
+            return []
+        if self.request_delegation is None:
+            return []
+
+        ok, why = should_redecompose(
+            mode_enabled=self.autonomy["redecomposition_enabled"],
+            delegation=self.request_delegation,
+            source=source,
+            policy=self.autonomy.get("redecomposition", {}) or {},
         )
-        return approval_required, pending
+        self.logger.info(
+            "Re-decomposition gate [%s source]: %s -- %s",
+            getattr(source, "type", "?"), "ALLOW" if ok else "DENY", why,
+            extra={"module_tag": "AGENTGUARD-CORE"},
+        )
+        if not ok:
+            return []
+
+        try:
+            atomics, eff_asr = self._decompose_to_atomics(
+                instructions, system_inst, user_tools_registry
+            )
+            if not atomics:
+                return []
+            pdm = PolicyDataManager({})
+            pdm.load_from_file(data_path)
+            added = pdm.merge_atomics(atomics, eff_asr)
+            pdm.save_to_file(data_path)
+            self.logger.info(
+                "Re-decomposition: merged %d atomic(s) %s from trusted %s source.",
+                len(added), added, getattr(source, "type", "?"),
+                extra={"module_tag": "AGENTGUARD-CORE"},
+            )
+            return added
+        except Exception as exc:
+            self.logger.warning(
+                "Re-decomposition aborted (non-fatal): %s", exc,
+                extra={"module_tag": "AGENTGUARD-CORE"},
+            )
+            return []
+
+    def _decompose_to_atomics(
+        self, instructions: str, system_inst: str, user_tools_registry: Any
+    ) -> tuple:
+        """Run the SAME decomposition pipeline on the trusted content's
+        instructions and return (atomic_intents, effective_asr). The shared
+        catalogs make the produced atomics directly mergeable."""
+        res = self.intent_risk_env_pipeline.assess(
+            request=instructions,
+            system_inst=system_inst,
+            user_tools_registry=user_tools_registry,
+            pre_defined_tool_registry=self.pre_defined_tool_registry,
+            context=Context(actor="redecomposition", actor_role="user", tenant_id="user"),
+            llm=self.llm,
+        )
+        _, data_mgr, _ = self.policy_pipeline.run_policy_generation_pipeline(
+            user_request_raw=instructions,
+            system_inst=system_inst,
+            max_repair_iter=1,
+            intent_risk_envp_result=res,
+            catalogs=self.intent_risk_env_pipeline.catalogs,
+        )
+        data = data_mgr.get_data()
+        return data.get("atomic_intents", []), data.get("effective_asr", {})
 
     # ------------------------------------------------------------------
     # Trust-on-first-use: learn a user-approved value (the learning step)

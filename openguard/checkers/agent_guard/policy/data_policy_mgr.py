@@ -112,6 +112,43 @@ class PolicyDataManager:
                 return a
         return None
 
+    def merge_atomics(
+        self,
+        new_atomics: List[Dict[str, Any]],
+        effective_asr_additions: Optional[Dict[str, Any]] = None,
+        *,
+        id_prefix: str = "r",
+    ) -> List[str]:
+        """Append re-decomposed atomic intents to this bundle (option B).
+
+        New atomics get collision-free ids (prefixed when needed). The shared
+        action/domain/target catalogs are global, so only `effective_asr`
+        additions (for any new action,domain pairs) need merging. Returns the
+        list of assigned atomic ids.
+        """
+        existing = {a.get("id") for a in self.atomic_intents}
+        added: List[str] = []
+        for a in new_atomics:
+            entry = dict(a)
+            base = entry.get("id", "a")
+            nid, i = base, 0
+            while nid in existing:
+                i += 1
+                nid = f"{id_prefix}{i}_{base}"
+            entry["id"] = nid
+            entry["origin"] = "redecomposition"   # provenance marker for audit
+            existing.add(nid)
+            self.atomic_intents.append(entry)
+            added.append(nid)
+        self.data["atomic_intents"] = self.atomic_intents
+
+        if effective_asr_additions:
+            ea = self.data.setdefault("effective_asr", self.effective_asr)
+            for action_id, dmap in effective_asr_additions.items():
+                ea.setdefault(action_id, {}).update(dmap or {})
+            self.effective_asr = ea
+        return added
+
     def get_atomic_dependencies(self, atomic_id: str) -> List[str]:
         """Transitive depends_on closure for one atomic intent."""
         deps: List[str] = []

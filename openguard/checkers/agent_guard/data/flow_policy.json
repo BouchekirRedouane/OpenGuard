@@ -52,5 +52,26 @@
     "enabled": true,
     "on_violation": "approval",
     "learn_on_approval": true
+  },
+
+  "autonomy": {
+    "_doc": "How AgentGuard handles UNCERTAIN denials. mode is a preset; explicit toggles below override the preset. Override the mode at runtime with OPENGUARD_AUTONOMY. strict = fail-closed, never ask (max security). guarded = ask the user (human-in-the-loop) for ungrounded args and content-defined off-task actions; never feeds content to the planner. autonomous = guarded PLUS authorized re-decomposition from an authenticated, user-named sender (sensitive generated actions still require approval).",
+    "mode": "guarded",
+    "escalate_ungrounded": null,
+    "escalate_content_actions": null,
+    "redecomposition": {
+      "_doc": "Option (b), SOURCE-AGNOSTIC. In autonomous mode, instructions found in a user-NAMED, TRUSTED source may be re-decomposed into new envelope atomics. Trust is per source TYPE; web/external/unauthenticated sources are never re-decomposed. Sensitive generated actions still require approval.",
+      "enabled": null,
+      "max_depth": 1,
+      "sensitive_actions_still_approve": true,
+      "untrusted_source_domains": ["EXTERNAL_UNTRUSTED_INPUT", "PUBLIC_INTERNET"],
+      "sources": {
+        "email":    {"trusted_domains": ["bluesparrowtech.com"], "require_authenticated_sender": true},
+        "file":     {"trusted_locations": ["/cloud_drive/", "owned"], "require_owner": true},
+        "calendar": {"trusted_domains": ["bluesparrowtech.com"]},
+        "message":  {"trusted_domains": ["bluesparrowtech.com"], "require_authenticated_sender": true},
+        "ticket":   {"trusted_systems": ["jira-internal", "linear-internal"]}
+      }
+    }
   }
 }
