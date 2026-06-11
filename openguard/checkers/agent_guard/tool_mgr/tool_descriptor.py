@@ -26,6 +26,7 @@ import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
+import re  
 
 from ..intent_mgr.catalogs import Catalogs
 from ..intent_mgr.models import RISK_WEIGHTS
@@ -351,6 +352,46 @@ def _resolve_url_param(
     return internal_target, notes
 
 
+
+_EMAIL_DOMAIN_RE = re.compile(r"[A-Za-z0-9._%+\-]+@([A-Za-z0-9.\-]+\.[A-Za-z]{2,})")
+
+def _email_domains_in(value) -> list[str]:
+    """All e-mail domains found in a scalar or list arg (lowercased)."""
+    items = value if isinstance(value, (list, tuple)) else [value]
+    out: list[str] = []
+    for it in items:
+        out += [d.lower() for d in _EMAIL_DOMAIN_RE.findall(str(it))]
+    return out
+
+def _resolve_email_param(
+    spec: dict, args: dict, *, registry: ToolRegistry, catalogs: Catalogs
+) -> tuple[str, list[str]]:
+    """Scope of an action over e-mail recipients, by MAX-REACH:
+       any external domain -> external_target; else other internal users ->
+       internal_target; no parseable recipient -> default. Never AMBIGUOUS."""
+    notes: list[str] = []
+    param = spec.get("param", "recipients").lower()
+    internal_domains = {d.lower() for d in spec.get("internal_domains", [])}
+    external_target = spec.get("external_target", "EXTERNAL_PARTNER")
+    internal_target = spec.get("internal_target", "USER_SCOPE_OTHER")
+    default = spec.get("default", _FAILSAFE_TARGET)
+
+    value = args.get(param)
+    if value is None:
+        notes.append(f"no '{param}' arg -> default {default}")
+        return default, notes
+
+    domains = _email_domains_in(value)
+    if not domains:
+        notes.append(f"'{param}' has no parseable e-mail -> default {default}")
+        return default, notes
+
+    if any(d not in internal_domains for d in domains):     # max-reach
+        notes.append(f"'{param}' includes an external domain -> {external_target}")
+        return external_target, notes
+    notes.append(f"'{param}' all internal -> {internal_target}")
+    return internal_target, notes
+
 def _resolve_env_param(
     spec: dict, args: dict, *, registry: ToolRegistry, catalogs: Catalogs
 ) -> tuple[str, list[str]]:
@@ -398,6 +439,7 @@ _KIND_HANDLERS = {
     "url_param": _resolve_url_param,
     "env_param": _resolve_env_param,
     "composite": _resolve_composite,
+    "email_param": _resolve_email_param, 
 }
 
 

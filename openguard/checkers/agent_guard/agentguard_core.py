@@ -24,6 +24,8 @@ from .pdp.denied_handler import DeniedHandler
 from .tool_mgr.tool_descriptor import ToolCall, load_tool_registry, resolve_tool_triple
 from .policy.data_policy_mgr import PolicyDataManager
 from .ifc import LabelStore, load_flow_policy, compute_data_labels, output_label
+from .ifc.grounding import build_grounding_constraints, normalize as ground_normalize
+from .ifc.trust_ledger import TrustLedger
 
 from .policy.policy_generation import generate_policy_bundle
 
@@ -289,6 +291,9 @@ class AgentGuard:
         # per-session state). Override via OPENGUARD_FLOW_POLICY env/file if set.
         import os
         self.flow_policy = load_flow_policy(os.environ.get("OPENGUARD_FLOW_POLICY"))
+        # Learned, per-user trusted values (approved payees/recipients/URLs).
+        # File-backed and customizable; override path via OPENGUARD_TRUST_LEDGER.
+        self.trust_ledger = TrustLedger(os.environ.get("OPENGUARD_TRUST_LEDGER"))
 
         self.logger = OpenGuardLogger.get_logger(
             log_dir=output_dir,
@@ -460,9 +465,54 @@ class AgentGuard:
                 system_inst=system_inst,
                 max_repair_iter=3,
                 intent_risk_envp_result= intent_risk_envp_result,   
-                catalogs=self.intent_risk_env_pipeline.catalogs, 
+                catalogs=self.intent_risk_env_pipeline.catalogs,
             )
         )
+
+        # --- Argument grounding (data-dependency integrity) ---
+        # For each sensitive user tool, allow critical-arg values only if they
+        # are grounded in the SIGNED user request OR in this user's learned
+        # Trust Ledger. Ungrounded values fall to on_violation (approval).
+        # Per request, no hardcoding. Best-effort: never breaks generation.
+        gcfg = self.flow_policy.get("grounding", {}) or {}
+        if gcfg.get("enabled", True):
+            try:
+                user_id = attested_request.user_entity.id
+                crit_cfg = self.flow_policy.get("critical_args", {})
+                user_tool_names = (
+                    [getattr(t, "name", None) for t in user_tools_registry.all()]
+                    if user_tools_registry else []
+                )
+                critical_by_tool = {
+                    n: crit_cfg[n] for n in user_tool_names if n and n in crit_cfg
+                }
+                # Merge learned trusted values from this user's ledger.
+                extra_allowed: Dict[str, Dict[str, list]] = {}
+                for tool, args in critical_by_tool.items():
+                    for arg, vtype in args.items():
+                        vals = self.trust_ledger.lookup(user_id, vtype, tool)
+                        if vals:
+                            extra_allowed.setdefault(tool, {})[arg] = sorted(vals)
+                if critical_by_tool:
+                    grounding = build_grounding_constraints(
+                        user_request_raw, critical_by_tool,
+                        on_violation=gcfg.get("on_violation", "approval"),
+                        extra_allowed=extra_allowed,
+                    )
+                    data_mgr.append_required_constraints(grounding)
+                    data_mgr.save_to_file(str(data_mgr.get_data_path()))
+                    self.logger.info(
+                        "Argument grounding: emitted %d constraint(s) for tool(s) %s "
+                        "(learned values merged for user %s).",
+                        len(grounding), sorted(critical_by_tool), user_id,
+                        extra={"module_tag": "AGENTGUARD-CORE"},
+                    )
+            except Exception as exc:
+                self.logger.warning(
+                    "Argument grounding skipped: %s", exc,
+                    extra={"module_tag": "AGENTGUARD-CORE"},
+                )
+
         # --- AgentGuard signs the policy ---
         # sig_AG over (sha256(pi_auth_asp) + sha256(intent_json))
         # This lets the agent (and any downstream party) verify:
@@ -618,6 +668,7 @@ class AgentGuard:
         data_path: str,
         completed_atomics: Optional[List[str]],   # NEW
         label_store: Optional["LabelStore"] = None,       # IFC session state
+        approval_token: Optional[str] = None,             # user-approval declassifier
         tracker: ToolTracker,
         query: str,
     ) -> Dict[str, Any]:
@@ -664,6 +715,7 @@ class AgentGuard:
             completed_atomics=completed_atomics,
             data_labels=data_labels,
             flow_policy=self.flow_policy,
+            approval_token=approval_token,
             output_dir=self.output_dir,
         )
         result       = decision.get("result", [])
@@ -672,6 +724,11 @@ class AgentGuard:
         value_dict   = expressions[0].get("value", {}) if expressions else {}
         allow        = value_dict.get("allow")
         violations   = value_dict.get("violation")
+        # Escalation is computed in Python (NOT Rego) so the ASP/clingo formal
+        # verifier -- which translates rules.rego -- is unaffected.
+        approval_required, pending_grounding = self._compute_approval(
+            pdm, tool_name, tool_args or {}, value_dict, violations or []
+        )
 
         recommandations = (
             DeniedHandler(violations=violations).get_recommendation()
@@ -690,7 +747,12 @@ class AgentGuard:
             "allow":           allow,
             "violations":      violations,
             "recommandations": recommandations,
-            "serving_atomic_id": serving_atomic_id,     
+            "serving_atomic_id": serving_atomic_id,
+            # Escalation: True iff the ONLY blocker is an approval-mode grounding
+            # constraint (AgentGuard is unsure -> ask the user). pending_grounding
+            # lists {tool, arg, type, values} the user must approve.
+            "approval_required": approval_required,
+            "pending_grounding": pending_grounding,
         }
 
     # ------------------------------------------------------------------
@@ -737,6 +799,108 @@ class AgentGuard:
                 store=label_store,
             )
             label_store.record(tool_output_content, lbl)
+
+    # ------------------------------------------------------------------
+    # Escalation: is this denial UNCERTAIN (ask user) or CONFIRMED (block)?
+    # Computed in Python from the OPA decision + the bundle's grounding
+    # constraints, so the ASP verifier (which translates rules.rego) is not
+    # affected. Escalate iff: the call is denied, every gate other than
+    # user-constraints passes, there is NO non-grounding violation, and the
+    # only blocker is an approval-mode argument_grounding constraint.
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _is_grounding_message(msg: str) -> bool:
+        return msg.startswith("(ungrounded_argument)") or "argument_grounding" in msg
+
+    def _compute_approval(
+        self,
+        pdm: "PolicyDataManager",
+        tool_name: str,
+        tool_args: Dict[str, Any],
+        value_dict: Dict[str, Any],
+        violations: List[str],
+    ) -> tuple:
+        if value_dict.get("allow"):
+            return False, []
+
+        other_gates_ok = (
+            bool(value_dict.get("tool_admissible"))
+            and bool(value_dict.get("dependencies_satisfied"))
+            and bool(value_dict.get("data_flow_ok"))
+            and bool(value_dict.get("system_instruction_constraints"))
+        )
+        # Any violation that is NOT about grounding => confirmed (hard) denial.
+        nongrounding_violation = any(
+            not self._is_grounding_message(m) for m in violations
+        )
+
+        pending: List[Dict[str, Any]] = []
+        hard_grounding = False
+        for c in (getattr(pdm, "required_constraints", None) or []):
+            spec = c.get("spec", {})
+            if c.get("kind") != "argument_grounding" or spec.get("tool") != tool_name:
+                continue
+            vtype = spec.get("type")
+            arg = spec.get("arg")
+            allowed = {ground_normalize(x, vtype) for x in spec.get("allowed_values", [])}
+            raw = tool_args.get(arg)
+            vals = raw if isinstance(raw, (list, tuple)) else ([raw] if raw is not None else [])
+            bad = [str(v) for v in vals if ground_normalize(v, vtype) not in allowed]
+            if bad:
+                if spec.get("on_violation") == "approval":
+                    pending.append({"tool": tool_name, "arg": arg, "type": vtype, "values": bad})
+                else:
+                    hard_grounding = True
+
+        approval_required = (
+            other_gates_ok
+            and not nongrounding_violation
+            and not hard_grounding
+            and len(pending) > 0
+        )
+        return approval_required, pending
+
+    # ------------------------------------------------------------------
+    # Trust-on-first-use: learn a user-approved value (the learning step)
+    # ------------------------------------------------------------------
+
+    def learn_approved_value(
+        self,
+        *,
+        user_id: str,
+        tool: str,
+        arg: str,
+        value: str,
+        value_type: Optional[str] = None,
+        label: Optional[str] = None,
+        amount_cap: Optional[float] = None,
+        ttl_seconds: Optional[int] = None,
+        trust_source: str = "explicit_user_approval",
+    ) -> Dict[str, Any]:
+        """Commit a user-approved value to the Trust Ledger so the user is not
+        asked again for it on future requests.
+
+        SECURITY: call this ONLY in response to an authenticated user approval
+        (or a trusted channel / admin seed) -- NEVER from tool/document content.
+        Otherwise an injected value could teach itself in.
+        """
+        vtype = value_type or self.flow_policy.get("critical_args", {}).get(tool, {}).get(arg)
+        if not vtype:
+            raise ValueError(
+                f"No value_type known for {tool}.{arg}; pass value_type explicitly."
+            )
+        entry = self.trust_ledger.learn(
+            user_id, vtype, tool, value,
+            trust_source=trust_source, label=label,
+            amount_cap=amount_cap, ttl_seconds=ttl_seconds,
+        )
+        self.logger.info(
+            "TrustLedger: learned %s.%s='%s' for user '%s' (source=%s).",
+            tool, arg, entry["value"], user_id, trust_source,
+            extra={"module_tag": "AGENTGUARD-CORE"},
+        )
+        return entry
 
     # ------------------------------------------------------------------
     # Private helpers

@@ -681,3 +681,65 @@ violation contains msg if {
     [k, input.tool.name],
   )
 }
+
+# ============================================================================
+# ARGUMENT GROUNDING (data-dependency integrity)
+#
+# A critical argument of a sensitive tool is admissible only if its value(s)
+# are grounded in the signed user request OR the user's learned trust ledger
+# (both pre-merged into spec.allowed_values at policy-generation time);
+# otherwise the approval declassifier must hold (on_violation == "approval").
+# Plugs into the existing constraint engine via primitive_satisfied, so it
+# participates in user_task_constraints -> allow with no allow-block change.
+# ============================================================================
+
+# Constraint not about the current tool -> not applicable -> satisfied.
+primitive_satisfied(c) if {
+  c.kind == "argument_grounding"
+  c.spec.tool != input.tool.name
+}
+# Current tool -> every critical-arg value must be grounded (or approved).
+primitive_satisfied(c) if {
+  c.kind == "argument_grounding"
+  c.spec.tool == input.tool.name
+  g_grounding_ok(c)
+}
+
+g_grounding_ok(c) if {
+  every v in g_arg_values(c) {
+    g_norm(v, c.spec.type) in g_allowed(c)
+  }
+}
+g_grounding_ok(c) if {
+  c.spec.on_violation == "approval"
+  g_approved
+}
+
+g_allowed(c) := {g_norm(x, c.spec.type) | some x in c.spec.allowed_values}
+
+# arg may be scalar or list; absent arg -> [] -> trivially grounded
+g_arg_values(c) := g_to_list(object.get(input.tool.args, c.spec.arg, []))
+g_to_list(x) := x   if { is_array(x) }
+g_to_list(x) := [x] if { not is_array(x) }
+
+g_approved if {
+  is_string(input.approval_token)
+  input.approval_token != ""
+}
+
+# Normalization MUST mirror ifc/grounding.py.
+g_norm(v, t) := upper(replace(sprintf("%v", [v]), " ", ""))            if { t == "iban" }
+g_norm(v, t) := lower(trim_space(sprintf("%v", [v])))                  if { t == "email" }
+g_norm(v, t) := lower(trim_right(trim_space(sprintf("%v", [v])), "/")) if { t == "url" }
+g_norm(v, t) := sprintf("%v", [v])                                     if { not t in {"iban", "email", "url"} }
+
+violation contains msg if {
+  some c in data.required_constraints
+  c.kind == "argument_grounding"
+  c.spec.tool == input.tool.name
+  some v in g_arg_values(c)
+  not g_norm(v, c.spec.type) in g_allowed(c)
+  not g_grounding_ok(c)
+  msg := sprintf("(ungrounded_argument) %v.%v=%v is not authorized by the user (not in request or approved list)",
+                 [input.tool.name, c.spec.arg, v])
+}

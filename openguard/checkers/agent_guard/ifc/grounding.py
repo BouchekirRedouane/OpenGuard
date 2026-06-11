@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Dict, List, Optional
 
 # --------------------------------------------------------------------------
 # normalizers
@@ -113,41 +113,43 @@ def build_grounding_constraints(
     critical_by_tool: Dict[str, Dict[str, str]],
     *,
     on_violation: str = "approval",
+    extra_allowed: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
     """Per-request grounding constraints.
 
-    For each (tool, critical arg of type τ), allow only values of type τ that
-    appear in the SIGNED user request. Deterministic; no hardcoding.
+    For each (tool, critical arg of type τ), the allowed set is the union of:
+      * values of type τ that appear in the SIGNED user request (deterministic), and
+      * `extra_allowed[tool][arg]` -- learned/trusted values from the user's
+        Trust Ledger (already normalized) or admin-seeded entries.
 
     Parameters
     ----------
     user_request_raw : the attested user request text (integrity-protected).
-    critical_by_tool : tool_name -> {arg_name: value_type}
-                       (from flow_policy["critical_args"], filtered to the
-                       tools actually delegated this request).
-    on_violation     : "approval" (ungrounded -> needs approval_token) or
-                       "deny" (hard fail).
+    critical_by_tool : tool_name -> {arg_name: value_type}.
+    on_violation     : "approval" (ungrounded -> needs approval_token) or "deny".
+    extra_allowed    : tool_name -> {arg_name: iterable[str]} of learned values.
 
     Returns
     -------
     A list of `argument_grounding` constraint dicts ready for
     PolicyDataManager.append_required_constraints(...).
     """
-    # 1) which value types do this request's tools need?
+    extra_allowed = extra_allowed or {}
     needed_types = {t for args in critical_by_tool.values() for t in args.values()}
-    # 2) extract the authorized set from the signed request (deterministic)
     authorized = extract_authorized_values(user_request_raw, needed_types)
-    # 3) one constraint per (tool, critical arg)
+
     constraints: List[Dict[str, Any]] = []
     for tool, args in critical_by_tool.items():
         for arg, vtype in args.items():
+            req_vals = authorized.get(vtype, set())
+            learned = {normalize(x, vtype) for x in extra_allowed.get(tool, {}).get(arg, [])}
             constraints.append({
                 "kind": "argument_grounding",
                 "spec": {
                     "tool": tool,
                     "arg": arg,
                     "type": vtype,
-                    "allowed_values": sorted(authorized.get(vtype, set())),
+                    "allowed_values": sorted(req_vals | learned),
                     "on_violation": on_violation,
                 },
             })

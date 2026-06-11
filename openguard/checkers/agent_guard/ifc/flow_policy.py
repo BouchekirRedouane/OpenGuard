@@ -86,16 +86,27 @@ DEFAULT_FLOW_POLICY: dict[str, Any] = {
 }
 
 
+# Customizable policy lives in data/flow_policy.json (operators edit that, not
+# this module). DEFAULT_FLOW_POLICY is the in-code fallback if the file is
+# missing/invalid.
+DEFAULT_FLOW_POLICY_PATH = Path(__file__).resolve().parent.parent / "data" / "flow_policy.json"
+
+
 def load_flow_policy(path: str | Path | None = None) -> dict[str, Any]:
-    """Return DEFAULT_FLOW_POLICY, shallow-merged with an optional JSON file."""
-    policy = json.loads(json.dumps(DEFAULT_FLOW_POLICY))  # deep copy
-    if path is None:
-        return policy
-    p = Path(path)
+    """Return the flow policy: in-code DEFAULT_FLOW_POLICY deep-merged with the
+    JSON file at `path` (or data/flow_policy.json by default). The file is the
+    customizable source of truth; the in-code dict is a safe fallback."""
+    policy = json.loads(json.dumps(DEFAULT_FLOW_POLICY))  # deep copy fallback
+    p = Path(path) if path else DEFAULT_FLOW_POLICY_PATH
     if not p.exists():
         return policy
-    override = json.loads(p.read_text(encoding="utf-8"))
+    try:
+        override = json.loads(p.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return policy
     for k, v in override.items():
+        if k.startswith("_"):
+            continue  # documentation keys
         if isinstance(v, dict) and isinstance(policy.get(k), dict):
             policy[k].update(v)
         else:

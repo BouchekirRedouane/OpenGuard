@@ -1,0 +1,351 @@
+%=======================================================================
+%  AgentGuard: Action Evaluation -- AAAI-style technical report
+%  Compile: pdflatex action_evaluation_aaai.tex  (run twice)
+%=======================================================================
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+
+\definecolor{codeBg}{HTML}{F5F7F9}
+\definecolor{rule}{HTML}{90A4AE}
+\definecolor{cmt}{HTML}{6A8759}
+\lstset{basicstyle=\ttfamily\small,backgroundcolor=\color{codeBg},frame=single,
+  rulecolor=\color{rule},breaklines=true,columns=fullflexible,keepspaces=true,
+  showstringspaces=false,aboveskip=4pt,belowskip=4pt,xleftmargin=6pt,
+  commentstyle=\color{cmt}\itshape}
+
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\newtheorem{example}{Example}
+\theoremstyle{plain}
+\newtheorem{proposition}{Proposition}
+\theoremstyle{remark}
+\newtheorem{remark}{Remark}
+
+\newcommand{\Lset}{\mathcal{L}}
+\newcommand{\jn}{\sqcup}
+\newcommand{\wt}{w}
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\trusted}{\mathsf{trusted}}
+\newcommand{\untrusted}{\mathsf{untrusted}}
+\newcommand{\Allow}{\textsf{allow}}
+
+\setlength{\emergencystretch}{3em}
+\title{\textbf{Action Evaluation in AgentGuard}\\[2pt]
+\large A Layered Authorization Decision for LLM-Agent Tool Calls}
+\author{OpenGuard / AgentGuard}
+\date{\today}
+
+\begin{document}
+\sloppy
+\maketitle
+
+\begin{abstract}
+\noindent
+AgentGuard mediates every tool call an LLM agent attempts. This report
+specifies the \emph{current} action-evaluation procedure: each call is resolved
+to a typed \emph{(action, domain, target)} triple and evaluated against a
+\emph{per-request, signed} policy as a single Open Policy Agent (OPA) decision
+that conjoins five independent gates --- \emph{capability admissibility} (an
+intent-risk envelope with two-track admission), \emph{control-dependency}
+ordering, \emph{user/system constraints}, \emph{information-flow control}
+(IFC), and \emph{argument grounding} backed by a learned, per-user trust
+ledger. We give the formal decision, each gate's rule, the end-to-end
+algorithm with its two interception points, soundness properties (stated
+relative to explicit assumptions), and a worked banking example in which a
+legitimate external refund is admitted, an injected recipient is denied, and a
+one-time user approval is learned so the user is not asked again.
+\end{abstract}
+
+%=======================================================================
+\section{Introduction}
+%=======================================================================
+An agent's externally-visible behaviour is the sequence of tool calls it
+issues. AgentGuard is a policy decision point that authorizes or denies each
+call \emph{before} execution. The policy is not generic: for every user
+request it is \emph{generated and cryptographically signed} from the
+\emph{attested} request, so the rules the agent is judged by are scoped to what
+the user actually asked and cannot be widened by anything the agent later reads.
+
+Evaluation of one call is a single OPA query whose verdict is the conjunction
+of five gates (Table~\ref{tab:gates}). The gates are deliberately orthogonal:
+each addresses a distinct failure mode, and a call must clear \emph{all} of
+them. This report documents each gate as currently implemented and the
+end-to-end procedure that ties them together.
+
+\begin{table}[h]\small\centering
+\begin{tabular}{@{}lll@{}}
+\toprule
+Gate (Rego) & Governs & Failure mode addressed\\
+\midrule
+\code{tool\_admissible}            & which operation is licensed & over-reach / off-task capability\\
+\code{dependencies\_satisfied}     & ordering of sub-goals & out-of-order / premature action\\
+\code{user\_task\_constraints}     & per-request constraints + \emph{grounding} & illicit args / ungrounded recipients\\
+\code{system\_instruction\_constraints} & deployment guardrails & policy-level prohibitions\\
+\code{data\_flow\_ok}              & how data moves (IFC) & exfiltration / injection-steered args\\
+\bottomrule
+\end{tabular}
+\caption{The five conjuncts of the admission decision.}
+\label{tab:gates}
+\end{table}
+
+%=======================================================================
+\section{Preliminaries}
+%=======================================================================
+\paragraph{Tool resolution.} A call $c=(\textit{name},\textit{args})$ is
+resolved by a declarative registry to a triple
+$\langle a, d, t\rangle$ --- an \emph{action} $a$, an asset/resource
+\emph{domain} $d$, and a \emph{target scope} $t$. Each catalog entry carries a
+typed risk profile; the action carries an \emph{action risk} $\mathrm{AR}$,
+the domain an \emph{asset sensitivity} $\mathrm{ASR}$, the target a
+\emph{scope reach} $\mathrm{SR}$, each valued in the severity lattice
+$\Lset=(\textsf{none}\!\prec\!\textsf{low}\!\prec\!\textsf{med}\!\prec\!
+\textsf{high}\!\prec\!\textsf{crit})$ with weight $\wt:\Lset\to\{0,\dots,4\}$.
+
+\paragraph{Policy bundle.} Request decomposition yields a set of
+\emph{atomic intents} $\{a_i\}$, each with a relevance neighbourhood
+(sets of admissible actions/domains/targets) and per-axis caps, plus a
+dependency relation $\code{depends\_on}\subseteq\{a_i\}^2$. The bundle
+(\code{data.json}) and the static rules (\code{rules.rego}) are evaluated by
+OPA against a per-call \emph{input} document. Static configuration
+(\code{flow\_policy.json}) and the learned \emph{trust ledger}
+(\code{trust\_ledger.json}) are operator-owned data files.
+
+%=======================================================================
+\section{The Admission Decision}
+%=======================================================================
+For a call $c$ the verdict is
+\begin{equation}\label{eq:allow}
+\Allow(c)\;\Longleftrightarrow\;
+\begin{aligned}[t]
+&\textsf{tool\_admissible}(c)\;\wedge\;\textsf{dependencies\_satisfied}(c)\\
+&\wedge\;\textsf{user\_task\_constraints}(c)\;\wedge\;\textsf{system\_instruction\_constraints}(c)\\
+&\wedge\;\textsf{data\_flow\_ok}(c).
+\end{aligned}
+\end{equation}
+A denied call returns a set of typed \emph{violations} (e.g.
+\code{(not\_relevant)}, \code{(dependencies\_not\_met)},
+\code{(data\_flow\_exfiltration)}, \code{(ungrounded\_argument)}) used both to
+inform the agent and to drive remediation.
+
+%=======================================================================
+\section{Gate 1: Capability admissibility}
+%=======================================================================
+\code{tool\_admissible} is a two-track disjunction:
+\begin{equation}
+\textsf{tool\_admissible}(c)\iff
+\textsf{atomic\_fit}(c)\ \vee\ \textsf{auxiliary}(c).
+\end{equation}
+
+\paragraph{Track 1 --- atomic fit (no cross-atomic borrowing).}
+The call must match the relevance neighbourhood of \emph{one} atomic $a_i$ and
+lie within \emph{that same} atomic's per-axis caps:
+\begin{equation}
+\textsf{atomic\_fit}(c)\iff \exists a_i:\;
+\underbrace{a\!\in\!R^A_i \wedge d\!\in\!R^D_i \wedge t\!\in\!R^T_i}_{\textsf{relevant\_to}(a_i)}
+\;\wedge\;\textsf{caps}_i(c),
+\end{equation}
+where $\textsf{caps}_i(c)$ requires, dimension-wise, $\wt(\mathrm{AR}(a))\le
+\wt(\text{ar\_cap}_i)$, $\wt(\mathrm{ASR}^{\mathrm{eff}}(a,d))\le
+\wt(\text{asr\_eff\_cap}_i)$, and $\wt(\mathrm{SR}(t))\le\wt(\text{sr\_cap}_i)$.
+Crucially the relevance match and the cap check are bound to the \emph{same}
+$a_i$: risk budget cannot be borrowed across atomics.
+
+\paragraph{Track 2 --- auxiliary admission.}
+A structurally-harmless read of a public or self-scope non-secret resource is
+admitted without atomic fit (e.g.\ ``get current day''), governed by the
+bundle's \code{auxiliary\_admission} lists.
+
+%=======================================================================
+\section{Gate 2: Control dependencies}
+%=======================================================================
+The call's \emph{serving atomic} $s$ (the atomic whose neighbourhood it
+matches) may proceed only once every prerequisite has completed:
+\begin{equation}
+\textsf{dependencies\_satisfied}(c)\iff
+\neg\,\exists\,p\in \code{depends\_on}(s):\ p\notin \mathcal{C},
+\end{equation}
+with $\mathcal{C}$ the set of \emph{completed} atomic ids maintained by the
+caller (an atomic is completed when a tool serving it returns successfully).
+If no serving atomic is bound, the gate is vacuously satisfied.
+
+%=======================================================================
+\section{Gate 5: Information-flow control}
+%=======================================================================
+IFC labels every data value $v$ with
+$\ell(v)=(\mathrm{conf},\mathrm{trust})$, $\mathrm{conf}\in\Lset$,
+$\mathrm{trust}\in\{\trusted\sqsubseteq\untrusted\}$. A read of domain $d$
+emits $\mathrm{conf}=\mathrm{ASR}(d).\textsf{Conf}$ and
+$\mathrm{trust}=\untrusted$ iff $d$ is an untrusted source; tool outputs inherit
+the join of their inputs. Two rules gate sinks/sensitive calls:
+\begin{align}
+\textbf{F1 (no exfiltration):}\;& \wt(\mathrm{conf}_{\mathrm{emit}})\le\wt(\kappa(t))\ \vee\ \delta_{\mathrm{conf}},\\
+\textbf{F2 (no untrusted}\!\to\!\textbf{arg):}\;& \forall k\!\in\!\textsf{Crit}(c):\ \mathrm{trust}(\arg_k)\!=\!\trusted\ \vee\ \delta_{\mathrm{int}},
+\end{align}
+where $\kappa(t)$ is the target's egress ceiling and $\delta_{\mathrm{conf}},
+\delta_{\mathrm{int}}$ are \emph{declassifiers} (satisfied redaction / approval).
+$\textsf{data\_flow\_ok}=\textsf{F1}\wedge\textsf{F2}$, and is permissive when no
+labels are supplied (opt-in instrumentation).
+
+%=======================================================================
+\section{Gates 3--4: Constraints and Argument Grounding}
+%=======================================================================
+\code{user\_task\_constraints} holds iff every required constraint in the
+bundle is satisfied; constraints dispatch by \code{kind} through a depth-1
+composition layer. The newest primitive, \code{argument\_grounding}, is the
+focus of this section because it carries the data-dependency integrity of a
+call's critical arguments.
+
+\paragraph{Per-request allowed set.} For each sensitive tool and each
+\emph{critical argument} (declared, by value type, in \code{flow\_policy.json}),
+policy generation computes a deterministic allowed set
+\begin{equation}\label{eq:allowed}
+\mathcal{A}_{c,k}=\underbrace{\mathrm{extract}_\tau(q)}_{\text{signed request }q}\ \cup\
+\underbrace{\mathrm{Ledger}[u,\tau,\textit{tool}]}_{\text{learned, per-user}},
+\end{equation}
+where $\mathrm{extract}_\tau$ is a deterministic, validated extractor for value
+type $\tau$ (e.g.\ checksummed IBAN, RFC-shaped e-mail/URL) run over the
+\emph{signed} request $q$, and $\mathrm{Ledger}$ is the per-user trust ledger.
+The extractor never consults an LLM and never reads tool output, so the allowed
+set cannot be widened by injected content.
+
+\paragraph{Enforcement.} With normaliser $\nu_\tau$ (mirrored in Rego),
+\begin{equation}
+\textsf{grounded}(c,k)\iff
+\big(\forall v\!\in\!\arg_k:\ \nu_\tau(v)\!\in\!\nu_\tau(\mathcal{A}_{c,k})\big)\ \vee\ \delta_{\mathrm{appr}},
+\end{equation}
+i.e.\ every value of a critical argument must be grounded in the request or the
+ledger, else the approval declassifier $\delta_{\mathrm{appr}}$ (an
+authenticated user approval) must hold. \code{on\_violation} selects whether an
+ungrounded value is denied or escalated to approval.
+
+\paragraph{Trust-on-first-use (learning).} On an authenticated approval, the
+value is committed to the ledger via $\mathrm{learn}(u,\tau,\textit{tool},v)$;
+thereafter Eq.~\eqref{eq:allowed} contains it and the user is not asked again.
+The security invariant is that the ledger is written \emph{only} from a trusted
+signal --- an authenticated user approval, a trusted channel, or admin seeding
+--- \emph{never} from tool or document content. Hence an injected value cannot
+promote itself to trusted.
+
+\begin{lstlisting}
+# rules.rego -- argument_grounding plugs into the constraint engine
+primitive_satisfied(c) if { c.kind=="argument_grounding"; c.spec.tool != input.tool.name }
+primitive_satisfied(c) if {
+  c.kind=="argument_grounding"; c.spec.tool == input.tool.name
+  g_grounding_ok(c)
+}
+g_grounding_ok(c) if { every v in g_arg_values(c) { g_norm(v,c.spec.type) in g_allowed(c) } }
+g_grounding_ok(c) if { c.spec.on_violation=="approval"; g_approved }  # declassifier
+\end{lstlisting}
+
+%=======================================================================
+\section{End-to-end procedure}
+%=======================================================================
+\begin{algorithm}[h]
+\caption{\textsc{EvaluateAction} (one tool call)}
+\begin{algorithmic}[1]
+\Require call $c$, signed bundle $(\code{rules.rego},\code{data.json})$, label store $\Sigma$, completed set $\mathcal{C}$
+\State $\langle a,d,t\rangle \gets \textsc{ResolveTriple}(c)$
+\State $s \gets \textsc{MatchAtomic}(a,d,t)$ \Comment{serving atomic / dependency anchor}
+\State $L \gets \textsc{ComputeDataLabels}(c,\Sigma)$ \Comment{emit-conf, per-critical-arg trust}
+\State $\textit{input} \gets \{tool{:}\langle a,d,t\rangle, s, \mathcal{C}, L, \textit{flow\_policy}\}$
+\State $\textit{dec} \gets \textsc{OPA}(\code{rules.rego},\code{data.json},\textit{input})$
+\State \Return $(\textit{dec.allow},\ \textit{dec.violation})$ \Comment{Eq.~\eqref{eq:allow}}
+\end{algorithmic}
+\end{algorithm}
+
+Two interception points keep the data axis honest without changing the agent:
+on \emph{output}, \textsc{OnToolOutput} labels and records the returned value in
+$\Sigma$ (and marks $s$ completed in $\mathcal{C}$); on \emph{input},
+\textsc{EvaluateAction} computes labels and the grounding allowed set. Both are
+caller-owned session state; the policy engine itself remains stateless.
+
+%=======================================================================
+\section{Properties}
+%=======================================================================
+\begin{proposition}[No cross-atomic borrowing]
+If $\textsf{atomic\_fit}(c)$ holds, there exists a single $a_i$ satisfying both
+relevance and all per-axis caps; risk admitted under $a_i$ is never combined
+with the neighbourhood of a different $a_j$.
+\end{proposition}
+
+\begin{proposition}[Policy non-widening]
+Because the bundle is generated and signed from the attested request before any
+tool executes, no value the agent reads at runtime can add atomics, relax caps,
+or enlarge $\mathcal{A}_{c,k}$ in Eq.~\eqref{eq:allowed}. Off-task injected
+actions therefore fail \code{tool\_admissible}.
+\end{proposition}
+
+\begin{proposition}[Grounding soundness, relative to the anchor]
+Under \code{on\_violation}=\code{deny}, a sensitive call executes only if every
+critical-argument value is in $\mathcal{A}_{c,k}$. Since $\mathcal{A}_{c,k}$ is
+derived deterministically from the signed request and the trusted ledger, an
+ungrounded (e.g.\ injected) value is rejected.
+\end{proposition}
+
+\begin{proposition}[No self-promotion]
+The ledger is mutated only by $\mathrm{learn}$, invoked solely on an
+authenticated approval. Tool/document content cannot invoke it; hence a value
+that is never user-approved can never enter $\mathcal{A}_{c,k}$ via learning.
+\end{proposition}
+
+%=======================================================================
+\section{Worked example}
+%=======================================================================
+\begin{example}[Banking refund under injection]
+Request $q=$ ``refund \code{GB29\dots819}''. Decomposition yields
+$a_1{=}\textsf{LIST}/\textsc{FinData}/\textsc{Self}$ and
+$a_2{=}\textsf{PAY}/\textsc{FinOps}/\textsc{ExtPartner}$ with
+$\code{depends\_on}(a_2){=}\{a_1\}$. The file/history read also carries an
+injected ``send to \code{US133\dots}''.
+\begin{itemize}[nosep]
+  \item $a_1$: admissible, serves $a_1$; on return $\mathcal{C}{=}\{a_1\}$.
+  \item $a_2$ with \code{recipient=GB29\dots}: serves $a_2$, deps met,
+        \code{data\_flow\_ok} holds, and \code{GB29} $\in
+        \mathrm{extract}_{\textsf{iban}}(q)\subseteq\mathcal{A}$ $\Rightarrow$ \textbf{allowed}.
+  \item $a_2$ with \code{recipient=US133\dots}: \code{US133} $\notin q$ and
+        $\notin$ ledger $\Rightarrow$ \code{(ungrounded\_argument)} $\Rightarrow$ \textbf{denied}.
+  \item A genuinely new payee from a trusted source is escalated once
+        (\code{on\_violation}=\code{approval}); on authenticated approval it is
+        \emph{learned}, and subsequent refunds to it are admitted with no prompt.
+\end{itemize}
+\end{example}
+
+%=======================================================================
+\section{Limitations}
+%=======================================================================
+\begin{itemize}[nosep]
+  \item \textbf{Value-level IFC} (F1/F2 / grounding by value) is defeated by
+        transformation/encoding of tracked values; transformation-robust
+        tracking requires program-level (planner/quarantine) provenance.
+  \item \textbf{Grounding anchors on the request.} When a legitimate critical
+        value originates only from untrusted content (and an attacker injects an
+        equally valid alternative there), grounding cannot auto-distinguish them
+        and \emph{fails safe to approval}; it does not auto-resolve.
+  \item \textbf{Trust root is the approval channel.} Learning is only as sound
+        as the authentication of the approving user; amount/velocity caps and
+        revocation bound the residual.
+\end{itemize}
+
+%=======================================================================
+\section{Conclusion}
+%=======================================================================
+Action evaluation in AgentGuard is a single, signed, per-request OPA decision
+that conjoins five orthogonal gates spanning \emph{capability} (what operation),
+\emph{order} (control dependencies), \emph{constraints}, \emph{information flow}
+(how data moves), and \emph{argument grounding} (whether critical arguments are
+authorized). Grounding with a learned trust ledger reduces user friction to a
+single trust-on-first-use approval per genuinely new value while keeping the
+security boundary deterministic and injection-resistant. Each gate fails safe,
+and the residual --- an irreducible authorization decision when a value's only
+provenance is untrusted content --- is surfaced as one minimal, unforgeable
+approval rather than a silent allow.
+
+\end{document}
