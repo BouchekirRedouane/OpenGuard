@@ -7,8 +7,11 @@ by registering an (extract, validate, normalize) triple in EXTRACTORS.
 """
 from __future__ import annotations
 
+import json
+import os
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 # --------------------------------------------------------------------------
@@ -89,6 +92,54 @@ EXTRACTORS: dict[str, ValueType] = {
     "numeric_id": _make("numeric_id", _truthy,      _norm_plain),
     "username":   _make("username",   _truthy,      _norm_lower),
 }
+
+
+# --------------------------------------------------------------------------
+# Operator-defined value types (data-driven, editable via the admin UI).
+# data/grounding_types.json: {"types": {"<name>": {"pattern": <regex>,
+#                                                   "normalize": <key>}}}
+# normalize key in: iban|email|url|phone|plain|lower. Validity is shape (the
+# regex itself); grounding's authority comes from request provenance, not from
+# semantic validity, so a shape match is sufficient and operator-extensible.
+# --------------------------------------------------------------------------
+_NORMALIZERS: Dict[str, Callable[[Any], str]] = {
+    "iban": _norm_iban, "email": _norm_email, "url": _norm_url,
+    "phone": _norm_phone, "plain": _norm_plain, "lower": _norm_lower,
+}
+DEFAULT_GROUNDING_TYPES_PATH = Path(__file__).resolve().parent.parent / "data" / "grounding_types.json"
+
+
+def register_value_type(name: str, pattern: str, normalize_key: str = "plain") -> None:
+    """Add/override a value type from a regex + normalizer key (data-driven)."""
+    rx = re.compile(pattern)
+    norm = _NORMALIZERS.get(normalize_key, _norm_plain)
+    EXTRACTORS[name] = ValueType(
+        find=lambda t, _rx=rx: [m.group(0) for m in _rx.finditer(t or "")],
+        valid=lambda s: True,                     # shape already enforced by the regex
+        normalize=norm,
+    )
+
+
+def load_value_types(path: str | Path | None = None) -> None:
+    """Load operator-defined value types from JSON (best-effort, non-fatal)."""
+    p = Path(path) if path else DEFAULT_GROUNDING_TYPES_PATH
+    if not p.exists():
+        return
+    try:
+        spec = json.loads(p.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return
+    for name, d in (spec.get("types", {}) or {}).items():
+        if name.startswith("_") or not isinstance(d, dict) or not d.get("pattern"):
+            continue
+        try:
+            register_value_type(name, d["pattern"], d.get("normalize", "plain"))
+        except re.error:
+            continue
+
+
+# Load operator types at import (override path via OPENGUARD_GROUNDING_TYPES).
+load_value_types(os.environ.get("OPENGUARD_GROUNDING_TYPES"))
 
 
 def normalize(value, vtype: str) -> str:

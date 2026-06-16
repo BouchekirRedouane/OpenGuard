@@ -374,20 +374,18 @@ class PolicyDataManager:
         a = self.get_atomic(atomic_id)
         return list(a.get("relevant_targets", [])) if a else []
 
-    def matching_atomic(
-        self, action_id: str, domain_id: str, target_id: str
-    ) -> Optional[str]:
-        """Return the id of the first atomic whose relevant sets contain
-        all three slots, or None. Same logic as the Rego `relevance_ok`
-        rule, useful for client-side pre-checks."""
-        for a in self.atomic_intents:
-            if (
-                action_id in a.get("relevant_actions", [])
+    def matching_atomic(self, action_id, domain_id, target_id, completed=None):
+        completed = set(completed or [])
+        matches = [a.get("id") for a in self.atomic_intents
+                if action_id in a.get("relevant_actions", [])
                 and domain_id in a.get("relevant_domains", [])
-                and target_id in a.get("relevant_targets", [])
-            ):
-                return a.get("id")
-        return None
+                and target_id in a.get("relevant_targets", [])]
+        if not matches:
+            return None
+        for m in matches:               # prefer the first NOT-yet-completed atomic
+            if m not in completed:
+                return m
+        return matches[0]               # all completed -> fall back to first
 
     # ------------------------------------------------------------------
     # Internals

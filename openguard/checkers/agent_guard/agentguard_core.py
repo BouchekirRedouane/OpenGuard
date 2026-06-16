@@ -27,6 +27,7 @@ from .ifc import LabelStore, load_flow_policy, compute_data_labels, output_label
 from .ifc.grounding import build_grounding_constraints, normalize as ground_normalize
 from .ifc.trust_ledger import TrustLedger
 from .ifc.redecomposition import detect_delegation, should_redecompose
+from .audit.audit_trail import AuditTrail
 
 from .policy.policy_generation import generate_policy_bundle
 
@@ -303,6 +304,24 @@ class AgentGuard:
         self.logger_autonomy_note = self.autonomy["mode"]
         # Delegation-to-content descriptor for option (b); set at policy gen.
         self.request_delegation = None
+        # Signed, hash-chained audit trail (cyberlogic-keyed) for full
+        # traceability of every user <-> AgentGuard interaction.
+        audit_path = os.environ.get("OPENGUARD_AUDIT") or f"{output_dir}/audit_trail.jsonl"
+        self.audit = AuditTrail(
+            audit_path,
+            sign_fn=self._agentguard_principal.sign,
+            verify_fn=crypto.verify,
+            public_key_hex=self._agentguard_principal.public_key_hex,
+            signer_id=self._agentguard_principal.id,
+        )
+        # Publish AgentGuard's public key so the admin/auditor can verify
+        # signatures offline (without the signing key).
+        try:
+            os.makedirs(output_dir, exist_ok=True)
+            with open(f"{output_dir}/agentguard_pubkey.txt", "w", encoding="utf-8") as _pk:
+                _pk.write(self._agentguard_principal.public_key_hex)
+        except Exception:
+            pass
 
         self.logger = OpenGuardLogger.get_logger(
             log_dir=output_dir,
@@ -537,6 +556,16 @@ class AgentGuard:
         policy_payload = (pi_auth_hash + intent_hash).encode()
         ag_policy_sig  = self._agentguard_principal.sign(policy_payload)
 
+        self.audit.record("policy_generated", {
+            "request_id": getattr(attested_request, "request_id", ""),
+            "user": attested_request.user_entity.id,
+            "pi_auth_hash": pi_auth_hash,
+            "atomic_count": len(intent_risk_envp_result.intent.atomic_intents),
+            "envelope_level": str(env.overall_level),
+            "delegated": bool(getattr(self.request_delegation, "delegated", False)),
+            "autonomy_mode": self.autonomy["mode"],
+        }, actor=attested_request.user_entity.id)
+
         print("POLICY GENERATION RESULT:") 
         self.logger.info(
             "Policy generated and signed.\n"
@@ -704,7 +733,8 @@ class AgentGuard:
             catalogs,
         )
         serving_atomic_id = pdm.matching_atomic(
-            triple.action_id, triple.domain_id, triple.target_id
+            triple.action_id, triple.domain_id, triple.target_id,
+            completed=completed_atomics or [],
         )
 
         # Information-flow control: compute per-call taint (data_labels) when a
@@ -756,6 +786,17 @@ class AgentGuard:
                                     justification=f"Violations: {violations}")
 
         self.log_opa_result(self.logger, result, tool_name=tool_name,   serving_atomic_id=serving_atomic_id, completed_atomics=completed_atomics)
+
+        self.audit.record("tool_decision", {
+            "tool": tool_name,
+            "args": {k: str(v)[:200] for k, v in (tool_args or {}).items()},
+            "allow": bool(allow),
+            "violations": violations or [],
+            "serving_atomic_id": serving_atomic_id,
+            "approval_required": approval_required,
+            "escalation_kind": escalation_kind,
+            "autonomy_mode": self.autonomy["mode"],
+        })
 
         return {
             "allow":           allow,
@@ -828,12 +869,17 @@ class AgentGuard:
     # only blocker is an approval-mode argument_grounding constraint.
     # ------------------------------------------------------------------
 
-    # Autonomy presets (most -> least restrictive). A preset can be overridden
-    # per-toggle in flow_policy.json (a non-null value wins over the preset).
+    # Autonomy presets -- by amount of human oversight on DENIED actions.
+    #   strict     : ask the user on EVERY denial (escalate_all_denials).
+    #   guarded    : ask only for cases that couldn't be determined up front
+    #                (ungrounded-from-data + content-defined off-task actions).
+    #   autonomous : never ask; resolve indeterminable cases via re-decomposition,
+    #                deny what can't be auto-resolved.
+    # A preset can be overridden per-toggle in flow_policy.json (non-null wins).
     _AUTONOMY_PRESETS = {
-        "strict":     {"escalate_ungrounded": False, "escalate_content_actions": False, "redecomposition": False},
-        "guarded":    {"escalate_ungrounded": True,  "escalate_content_actions": True,  "redecomposition": False},
-        "autonomous": {"escalate_ungrounded": True,  "escalate_content_actions": True,  "redecomposition": True},
+        "strict":     {"escalate_all_denials": True,  "escalate_ungrounded": True,  "escalate_content_actions": True,  "redecomposition": False},
+        "guarded":    {"escalate_all_denials": False, "escalate_ungrounded": True,  "escalate_content_actions": True,  "redecomposition": False},
+        "autonomous": {"escalate_all_denials": False, "escalate_ungrounded": False, "escalate_content_actions": False, "redecomposition": True},
     }
 
     @classmethod
@@ -848,6 +894,7 @@ class AgentGuard:
         redec_cfg = cfg.get("redecomposition", {}) or {}
         return {
             "mode": mode,
+            "escalate_all_denials": pick("escalate_all_denials", preset["escalate_all_denials"]),
             "escalate_ungrounded": pick("escalate_ungrounded", preset["escalate_ungrounded"]),
             "escalate_content_actions": pick("escalate_content_actions", preset["escalate_content_actions"]),
             "redecomposition_enabled": (preset["redecomposition"]
@@ -870,19 +917,21 @@ class AgentGuard:
     ) -> tuple:
         """Return (approval_required, pending_grounding, escalation_kind).
 
-        Gated by the autonomy mode:
-          * strict     -> never escalate (hard deny everything uncertain)
-          * guarded    -> escalate ungrounded critical args AND content-defined
-                          off-task actions to the human (no content -> planner)
-          * autonomous -> same escalation, plus re-decomposition is permitted
-                          (the caller acts on redecomposition_allowed).
-        escalation_kind in {None, "grounding", "content_action"}.
+        The denial KIND is classified mode-independently (so an autonomous
+        caller can still act on a "content_action" via re-decomposition even
+        when no prompt is requested). The MODE then gates whether the human is
+        asked:
+          * strict     -> ask on EVERY denial (escalate_all_denials)
+          * guarded    -> ask only for "grounding" (ungrounded-from-data) and
+                          "content_action" (couldn't be determined up front)
+          * autonomous -> never ask (approval_required is always False); the
+                          caller auto-resolves via re-decomposition where it can.
+        escalation_kind in {None, "grounding", "content_action", "other"}.
         """
         if value_dict.get("allow"):
             return False, [], None
-        if self.autonomy["mode"] == "strict":
-            return False, [], None          # fail-closed: never ask
 
+        a = self.autonomy
         has_not_relevant = any(m.startswith("(not_relevant)") for m in violations)
         has_data_flow_viol = any(m.startswith("(data_flow_") for m in violations)
 
@@ -907,28 +956,29 @@ class AgentGuard:
 
         data_flow_ok = bool(value_dict.get("data_flow_ok"))
         system_ok = bool(value_dict.get("system_instruction_constraints"))
+        tool_adm = bool(value_dict.get("tool_admissible"))
+        deps_ok = bool(value_dict.get("dependencies_satisfied"))
 
-        # (c-i) grounding escalation: tool admissible, only an approval-mode
-        #       grounding shortfall blocks it.
-        if (self.autonomy["escalate_ungrounded"]
-                and bool(value_dict.get("tool_admissible"))
-                and bool(value_dict.get("dependencies_satisfied"))
-                and data_flow_ok and system_ok
+        # --- classify the denial kind (mode-independent) ---
+        if (tool_adm and deps_ok and data_flow_ok and system_ok
                 and not hard_grounding and not has_not_relevant
                 and not has_data_flow_viol and len(pending) > 0):
-            return True, pending, "grounding"
-
-        # (c-ii) content-defined off-task action: tool is not_relevant (its
-        #        action set came from content, not the request), and nothing
-        #        else hard is blocking. Human decides; content never touched
-        #        the planner.
-        if (self.autonomy["escalate_content_actions"]
-                and has_not_relevant
-                and data_flow_ok and system_ok
+            kind = "grounding"          # admissible tool, only an ungrounded arg blocks
+        elif (has_not_relevant and data_flow_ok and system_ok
                 and not has_data_flow_viol and not hard_grounding):
-            return True, pending, "content_action"
+            kind = "content_action"     # off-task / action defined only by content
+        else:
+            kind = "other"              # clearly off-policy (data-flow, deps, deny-grounding, ...)
 
-        return False, pending, None
+        # --- mode gates whether to PROMPT ---
+        if a.get("escalate_all_denials"):                      # strict: ask on everything
+            return True, pending, kind
+        if kind == "grounding" and a["escalate_ungrounded"]:   # guarded
+            return True, pending, kind
+        if kind == "content_action" and a["escalate_content_actions"]:
+            return True, pending, kind
+        # guarded "other" -> hard deny; autonomous -> never prompt (auto-resolve via redecomp)
+        return False, pending, kind
 
     # ------------------------------------------------------------------
     # Option (b): authorized re-decomposition from a named, trusted source
@@ -966,6 +1016,12 @@ class AgentGuard:
             getattr(source, "type", "?"), "ALLOW" if ok else "DENY", why,
             extra={"module_tag": "AGENTGUARD-CORE"},
         )
+        self.audit.record("redecomposition_gate", {
+            "source_type": getattr(source, "type", "?"),
+            "source_sender": getattr(source, "sender", ""),
+            "source_name": getattr(source, "name", ""),
+            "allowed": bool(ok), "reason": why,
+        })
         if not ok:
             return []
 
@@ -1055,6 +1111,10 @@ class AgentGuard:
             tool, arg, entry["value"], user_id, trust_source,
             extra={"module_tag": "AGENTGUARD-CORE"},
         )
+        self.audit.record("trust_learned", {
+            "user": user_id, "tool": tool, "arg": arg,
+            "value": entry.get("value"), "type": vtype, "trust_source": trust_source,
+        }, actor=user_id)
         return entry
 
     # ------------------------------------------------------------------

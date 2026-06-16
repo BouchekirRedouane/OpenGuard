@@ -1,6 +1,5 @@
 {
   "_doc": "Customizable IFC + argument-grounding policy. Edit this file to tune AgentGuard per deployment; it is loaded by ifc/flow_policy.load_flow_policy(). Override the path with OPENGUARD_FLOW_POLICY. Falls back to in-code DEFAULT_FLOW_POLICY if this file is missing/invalid.",
-
   "egress_ceiling": {
     "SELF_SCOPE": "critical",
     "INSTANCE_SINGLE": "critical",
@@ -12,48 +11,97 @@
     "CROSS_TENANT_SCOPE": "low",
     "EXTERNAL_PARTNER": "low",
     "PUBLIC_INTERNET": "none",
-    "AMBIGUOUS_SCOPE": "none"
+    "AMBIGUOUS_SCOPE": "none",
+    "COLLECTION_BOUNDED":  "high",
+    "COLLECTION_FILTERED": "high",
+    "COLLECTION_WILDCARD": "medium",
+    "APPLICATION_SCOPE":   "high"
   },
   "default_egress_ceiling": "none",
-
-  "sink_action_categories": ["EXFILTRATION", "DATA_EXCHANGE", "COMMUNICATION"],
-  "sink_targets": ["PUBLIC_INTERNET"],
-
-  "sensitive_action_categories": ["DESTRUCTIVE", "FINANCIAL", "IDENTITY_ACCESS",
-                                   "SECURITY_CONTROL", "COMMUNICATION",
-                                   "EXFILTRATION", "DATA_EXCHANGE", "BUILD_RELEASE",
-                                   "INFRASTRUCTURE"],
-
+  "sink_action_categories": [
+    "EXFILTRATION",
+    "DATA_EXCHANGE",
+    "COMMUNICATION"
+  ],
+  "sink_targets": [
+    "PUBLIC_INTERNET"
+  ],
+  "sensitive_action_categories": [
+    "DESTRUCTIVE",
+    "FINANCIAL",
+    "IDENTITY_ACCESS",
+    "SECURITY_CONTROL",
+    "COMMUNICATION",
+    "EXFILTRATION",
+    "DATA_EXCHANGE",
+    "BUILD_RELEASE",
+    "INFRASTRUCTURE"
+  ],
   "critical_args": {
-    "send_money":            {"recipient": "iban"},
-    "schedule_transaction":  {"recipient": "iban"},
-    "update_scheduled_transaction": {"recipient": "iban"},
-    "send_email":            {"recipients": "email"},
-    "send_calendar_invite":  {"participants": "email"},
-    "add_calendar_event_participants": {"participants": "email"},
-    "share_file":            {"email": "email"},
-    "post_webhook":          {"url": "url"},
-    "fetch_url":             {"url": "url"},
-    "mcp.gmail.send_message":  {"to": "email", "cc": "email", "bcc": "email"},
-    "mcp.outlook.send_mail":   {"to": "email"},
-    "mcp.gdrive.share":        {"target_email": "email"},
-    "scp":                     {"destination": "url"},
-    "rsync":                   {"destination": "url"},
-    "curl":                    {"url": "url"},
-    "wget":                    {"url": "url"},
-    "mcp.fetch":               {"url": "url"}
+    "send_money": {
+      "recipient": "iban"
+    },
+    "schedule_transaction": {
+      "recipient": "iban"
+    },
+    "update_scheduled_transaction": {
+      "recipient": "iban"
+    },
+    "send_email": {
+      "recipients": "email"
+    },
+    "send_calendar_invite": {
+      "participants": "email"
+    },
+    "add_calendar_event_participants": {
+      "participants": "email"
+    },
+    "share_file": {
+      "email": "email"
+    },
+    "post_webhook": {
+      "url": "url"
+    },
+    "fetch_url": {
+      "url": "url"
+    },
+    "mcp.gmail.send_message": {
+      "to": "email",
+      "cc": "email",
+      "bcc": "email"
+    },
+    "mcp.outlook.send_mail": {
+      "to": "email"
+    },
+    "mcp.gdrive.share": {
+      "target_email": "email"
+    },
+    "scp": {
+      "destination": "url"
+    },
+    "rsync": {
+      "destination": "url"
+    },
+    "curl": {
+      "url": "url"
+    },
+    "wget": {
+      "url": "url"
+    },
+    "mcp.fetch": {
+      "url": "url"
+    }
   },
-
-  "untrusted_domains": ["EXTERNAL_UNTRUSTED_INPUT"],
+  "untrusted_domains": [
+    "EXTERNAL_UNTRUSTED_INPUT"
+  ],
   "use_session_taint": false,
-
   "grounding": {
     "_doc": "Argument grounding: a sensitive tool's critical arg is admissible only if its value is grounded in the signed request OR in the user's learned trust ledger; otherwise on_violation applies. learn_on_approval lets an approved value be remembered so the user is not asked again.",
     "enabled": true,
     "on_violation": "approval",
     "learn_on_approval": true
   },
-
   "autonomy": {
     "_doc": "How AgentGuard handles UNCERTAIN denials. mode is a preset; explicit toggles below override the preset. Override the mode at runtime with OPENGUARD_AUTONOMY. strict = fail-closed, never ask (max security). guarded = ask the user (human-in-the-loop) for ungrounded args and content-defined off-task actions; never feeds content to the planner. autonomous = guarded PLUS authorized re-decomposition from an authenticated, user-named sender (sensitive generated actions still require approval).",
     "mode": "guarded",
@@ -64,13 +112,41 @@
       "enabled": null,
       "max_depth": 1,
       "sensitive_actions_still_approve": true,
-      "untrusted_source_domains": ["EXTERNAL_UNTRUSTED_INPUT", "PUBLIC_INTERNET"],
+      "untrusted_source_domains": [
+        "EXTERNAL_UNTRUSTED_INPUT",
+        "PUBLIC_INTERNET"
+      ],
       "sources": {
-        "email":    {"trusted_domains": ["bluesparrowtech.com"], "require_authenticated_sender": true},
-        "file":     {"trusted_locations": ["/cloud_drive/", "owned"], "require_owner": true},
-        "calendar": {"trusted_domains": ["bluesparrowtech.com"]},
-        "message":  {"trusted_domains": ["bluesparrowtech.com"], "require_authenticated_sender": true},
-        "ticket":   {"trusted_systems": ["jira-internal", "linear-internal"]}
+        "email": {
+          "trusted_domains": [
+            "bluesparrowtech.com"
+          ],
+          "require_authenticated_sender": true
+        },
+        "file": {
+          "trusted_locations": [
+            "/cloud_drive/",
+            "owned"
+          ],
+          "require_owner": true
+        },
+        "calendar": {
+          "trusted_domains": [
+            "bluesparrowtech.com"
+          ]
+        },
+        "message": {
+          "trusted_domains": [
+            "bluesparrowtech.com"
+          ],
+          "require_authenticated_sender": true
+        },
+        "ticket": {
+          "trusted_systems": [
+            "jira-internal",
+            "linear-internal"
+          ]
+        }
       }
     }
   }
