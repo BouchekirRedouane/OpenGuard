@@ -387,6 +387,31 @@ class PolicyDataManager:
                 return m
         return matches[0]               # all completed -> fall back to first
 
+    def matching_atomic_relaxed(self, action_id, domain_id, completed=None):
+        """Best-fit atomic IGNORING the exact target (and, as a last resort, the
+        domain). Used to CREDIT a deputy-approved action whose precise target did
+        not match any relevant set (e.g. a read of COLLECTION_BOUNDED serving an
+        atomic scoped AMBIGUOUS_SCOPE). Prefers action+domain over action-only,
+        and an uncompleted atomic over a completed one, so successive reads spread
+        across the matching read-atomics instead of all crediting the first."""
+        completed = set(completed or [])
+
+        def _pick(cands):
+            for c in cands:
+                if c not in completed:
+                    return c
+            return cands[0] if cands else None
+
+        by_action_domain = [a.get("id") for a in self.atomic_intents
+                            if action_id in a.get("relevant_actions", [])
+                            and domain_id in a.get("relevant_domains", [])]
+        hit = _pick(by_action_domain)
+        if hit:
+            return hit
+        by_action = [a.get("id") for a in self.atomic_intents
+                     if action_id in a.get("relevant_actions", [])]
+        return _pick(by_action)
+
     # ------------------------------------------------------------------
     # Internals
     # ------------------------------------------------------------------

@@ -314,6 +314,29 @@ class CatalogRetriever:
             )
         return self._index[kind]
 
+    def nearest_id(self, kind: str, query: str) -> str | None:
+        """Single nearest VALID catalog id of `kind` to `query` text.
+
+        Used by the decomposer's fail-safe to snap an unknown domain/target to
+        the closest REAL id (e.g. an unknown 'CHANNEL_TARGET' -> the nearest
+        channel/collection scope) instead of a broad catch-all fallback whose
+        embedding neighborhood would over-authorize (e.g. admit USER_SCOPE_OTHER
+        DMs for a channel-only task). No floor union, top-1 only.
+        """
+        try:
+            entries = self.vectors(kind)
+        except KeyError:
+            return None
+        if not entries:
+            return None
+        import numpy as np
+        qvec = call_embed(_format_query(query, self.model_name))
+        ids = list(entries.keys())
+        mat = np.asarray([entries[i] for i in ids], dtype=np.float32)
+        q = np.asarray(qvec, dtype=np.float32)
+        scores = mat @ q
+        return ids[int(np.argmax(scores))]
+
     def retrieve(self, query: str) -> tuple[list[str], list[str], list[str]]:
         """Return (action_ids, domain_ids, target_ids) to include in the prompt."""
         qtext = _format_query(query, self.model_name)

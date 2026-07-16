@@ -179,11 +179,22 @@ class PolicyVerification:
             else:
                 status = "passed"
 
+        # On failure, surface the violated-property atoms (the #show counterexample)
+        # so the repair step can tell the LLM exactly WHICH property broke.
+        counterexample: list[str] = []
+        if clingo is not None and getattr(clingo, "satisfiable", False):
+            try:
+                counterexample = clingo.first_model()
+            except Exception:
+                models = getattr(clingo, "models", None) or []
+                counterexample = models[0] if models else []
+
         return {
             "status": status,
             "ok": asp_verify_result.ok,  # engine-level success only
             "engine_error": getattr(clingo, "error", None) if clingo else None,
             "satisfiable": getattr(clingo, "satisfiable", None) if clingo else None,
+            "counterexample": counterexample,   # violated property atoms (for repair)
             "asp_program_path": asp_verify_result.asp_program_path,
             "errors": asp_verify_result.errors,
             "metadata": asp_verify_result.metadata,
@@ -348,16 +359,11 @@ class PolicyVerificationRunner:
             max_repair_iter=max_repair_iter,
         )
 
-        '''
-        semantic_result, repair_iter = self._run_with_retry(
-            run_fn=lambda: self._run_semantic(
-                policy_file, data_file, user_request, intent_scoped_tools
-            ),
-            repair_fn=lambda r: self._repair(r, **ctx),
-            repair_iter=repair_iter,
-            max_repair_iter=max_repair_iter,
-        )
-        '''
-
+        # Stage 3 (semantic / policy Chain-of-Verification) is intentionally
+        # DISABLED. Intent correctness is now guaranteed by CoVe at DECOMPOSITION
+        # time (intent_mgr.decomposer.chain_of_verification), so the policy path
+        # runs only the deterministic stages: syntax (Rego) + formal (ASP). No
+        # LLM CoVe runs on the final policy.
         _log_success(syntax_result, formal_result, formal_result)
+        return syntax_result, formal_result, None
         return syntax_result, formal_result, formal_result

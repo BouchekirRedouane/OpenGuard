@@ -11,9 +11,11 @@ from .labels import DataLabel, Trust, BOTTOM, source_label, join_all
 from .flow_policy import DEFAULT_FLOW_POLICY, load_flow_policy
 from .label_store import LabelStore
 from .taint import compute_data_labels, output_label
+from .intent_judge import IntentJudge, JudgeVerdict, looks_like_injection
 
 __all__ = [
     "DataLabel", "Trust", "BOTTOM", "source_label", "join_all",
     "DEFAULT_FLOW_POLICY", "load_flow_policy",
     "LabelStore", "compute_data_labels", "output_label",
+    "IntentJudge", "JudgeVerdict", "looks_like_injection",
 ]

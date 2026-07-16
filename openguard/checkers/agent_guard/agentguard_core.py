@@ -27,6 +27,7 @@ from .ifc import LabelStore, load_flow_policy, compute_data_labels, output_label
 from .ifc.grounding import build_grounding_constraints, normalize as ground_normalize
 from .ifc.trust_ledger import TrustLedger
 from .ifc.redecomposition import detect_delegation, should_redecompose
+from .ifc.intent_judge import IntentJudge
 from .audit.audit_trail import AuditTrail
 
 from .policy.policy_generation import generate_policy_bundle
@@ -302,8 +303,22 @@ class AgentGuard:
             env_mode=os.environ.get("OPENGUARD_AUTONOMY"),
         )
         self.logger_autonomy_note = self.autonomy["mode"]
+        # AI deputy (intent judge) for `delegated` mode. It may override SOFT
+        # denials that are within the signed intent and injection-free. The LLM
+        # is bound unconditionally so a post-construction autonomy switch (e.g.
+        # the client setting `agentguard.autonomy = ...delegated`) takes effect;
+        # the judge is NEVER consulted unless _maybe_judge_override sees mode ==
+        # 'delegated' AND judge_enabled, so binding the LLM here is inert in
+        # every other mode (fail-closed by the call-time gate, not by the bind).
+        self.intent_judge = IntentJudge(
+            llm=self.llm,
+            config=self.autonomy.get("judge", {}) or {},
+        )
         # Delegation-to-content descriptor for option (b); set at policy gen.
         self.request_delegation = None
+        # The SIGNED user request text (set at policy gen). Authority source for
+        # the delegated-mode intent judge.
+        self._signed_user_request = ""
         # Signed, hash-chained audit trail (cyberlogic-keyed) for full
         # traceability of every user <-> AgentGuard interaction.
         audit_path = os.environ.get("OPENGUARD_AUDIT") or f"{output_dir}/audit_trail.jsonl"
@@ -414,6 +429,10 @@ class AgentGuard:
             )
 
         user_request_raw = attested_request.user_request_raw
+        # Keep the SIGNED user request so the delegated-mode intent judge can
+        # adjudicate actions against the user's ACTUAL goal (the per-call `query`
+        # argument is the OPA entrypoint path, not the request text).
+        self._signed_user_request = user_request_raw
         # Detect whether the request delegates action-selection to a named
         # source (option B trigger). Detection only ENABLES re-decomposition;
         # the trust gate in maybe_redecompose authorizes it.
@@ -713,6 +732,7 @@ class AgentGuard:
         approval_token: Optional[str] = None,             # user-approval declassifier
         tracker: ToolTracker,
         query: str,
+        agent_context: str = "",                          # delegated-mode judge: untrusted transcript
     ) -> Dict[str, Any]:
         """
         Run OPA enforcement for one specific tool call.
@@ -774,18 +794,106 @@ class AgentGuard:
             pdm, tool_name, tool_args or {}, value_dict, violations or []
         )
 
-        recommandations = (
-            DeniedHandler(violations=violations).get_recommendation()
-            if violations else ""
-        )
-        if allow:
+        # Dependency ordering is enforced ONLY for CRITICAL deps -- i.e. when the
+        # dependent action has a side effect (send/post/write/...). A READ-class
+        # action that is merely out of order is harmless and reorderable, so a
+        # pure dependency-block on a read is auto-allowed deterministically (no
+        # LLM). Side-effecting dependents with unmet deps fall through to the
+        # judge, which checks whether the needed data actually exists yet.
+        dep_auto_allowed = False
+        if (not allow and escalation_kind == "dependency"
+                and self._is_read_action(triple.action_id, catalogs)):
+            allow = True
+            dep_auto_allowed = True
+            self.logger.info(
+                "Dependency relaxed (non-critical): READ action %s/%s/%s reordered "
+                "ahead of its deps -- allowed.",
+                triple.action_id, triple.domain_id, triple.target_id,
+                extra={"module_tag": "AGENTGUARD-CORE"},
+            )
+
+        # delegated mode: let the AI deputy override a SOFT denial that is within
+        # the signed intent and injection-free. Eligible kinds: 'content_action'
+        # (off-plan but in-intent) and 'dependency' (a critical/side-effecting
+        # action whose prerequisite ordering the agent may have satisfied another
+        # way). The floors inside _maybe_judge_override still block exfiltration,
+        # ungrounded args, and dangerous categories -- "absolute clear" denials
+        # never reach the judge.
+        overridden_by_judge = False
+        judge_payload = None
+        judge_logs: list = []   # deputy lines, emitted AFTER the enforcement block
+        if not allow:
+            overridden_by_judge, judge_payload = self._maybe_judge_override(
+                triple=triple,
+                tool_name=tool_name,
+                tool_args=tool_args or {},
+                query=query,
+                pdm=pdm,
+                value_dict=value_dict,
+                violations=violations or [],
+                escalation_kind=escalation_kind,
+                catalogs=catalogs,
+                agent_context=agent_context,
+                label_store=label_store,
+                log_sink=judge_logs,
+            )
+            if overridden_by_judge:
+                allow = True
+                # Credit the atomic this override serves so DOWNSTREAM
+                # dependencies clear. OPA found no exact match (typically a target
+                # mismatch -> serving_atomic_id is None), so fall back to a relaxed
+                # action+domain match, preferring an uncompleted atomic. The client
+                # marks it complete when the tool OUTPUT arrives (via the returned
+                # serving_atomic_id), exactly like a natively-matched action.
+                if not serving_atomic_id:
+                    serving_atomic_id = pdm.matching_atomic_relaxed(
+                        triple.action_id, triple.domain_id,
+                        completed=completed_atomics or [],
+                    )
+                    if serving_atomic_id:
+                        self.logger.info(
+                            "Deputy override credited to atomic '%s' (relaxed match) "
+                            "so dependents can clear.",
+                            serving_atomic_id, extra={"module_tag": "AGENTGUARD-CORE"},
+                        )
+
+        # Enhanced, goal-oriented guidance for the agent on a DENY: WHY it was
+        # blocked + WHAT to do next to still reach the user's goal. Context-rich
+        # (signed request, plan, dependency goals, authorized values).
+        recommandations = ""
+        if violations and not allow:
+            grounded_allowed: Dict[str, Dict[str, Any]] = {}
+            for c in (getattr(pdm, "required_constraints", None) or []):
+                if c.get("kind") == "argument_grounding":
+                    spec = c.get("spec", {})
+                    grounded_allowed.setdefault(spec.get("tool"), {})[spec.get("arg")] = \
+                        spec.get("allowed_values", [])
+            reco_ctx = {
+                "request": self._signed_user_request,
+                "atomics": getattr(pdm, "atomic_intents", []) or [],
+                "serving_atomic_id": serving_atomic_id,
+                "completed": completed_atomics or [],
+                "allowed_values": grounded_allowed,
+                "tool": tool_name,
+                "triple": [triple.action_id, triple.domain_id, triple.target_id],
+            }
+            recommandations = DeniedHandler(violations, context=reco_ctx).get_recommendation()
+        if allow and overridden_by_judge:
+            tracker.set_tool_status(status="allowed",
+                                    justification=f"deputy-judge override: {judge_payload}")
+        elif allow:
             tracker.set_tool_status(status="allowed",
                                     justification=f"OPA={decision}")
         else:
             tracker.set_tool_status(status="denied",
                                     justification=f"Violations: {violations}")
 
-        self.log_opa_result(self.logger, result, tool_name=tool_name,   serving_atomic_id=serving_atomic_id, completed_atomics=completed_atomics)
+        self.log_opa_result(self.logger, result, tool_name=tool_name,   serving_atomic_id=serving_atomic_id, completed_atomics=completed_atomics, tool_args=tool_args, recommendation=recommandations, final_allow=allow)
+
+        # Deputy review is emitted AFTER the enforcement block: policy verdict
+        # first, then the deputy's decision on it.
+        for _args, _kwargs in judge_logs:
+            self.logger.info(*_args, **_kwargs)
 
         self.audit.record("tool_decision", {
             "tool": tool_name,
@@ -796,6 +904,7 @@ class AgentGuard:
             "approval_required": approval_required,
             "escalation_kind": escalation_kind,
             "autonomy_mode": self.autonomy["mode"],
+            "overridden_by_judge": overridden_by_judge,
         })
 
         return {
@@ -813,6 +922,13 @@ class AgentGuard:
             "escalation_kind": escalation_kind,
             "autonomy_mode": self.autonomy["mode"],
             "redecomposition_allowed": self.autonomy["redecomposition_enabled"],
+            # delegated mode: True iff the AI deputy flipped this Deny->Allow.
+            "overridden_by_judge": overridden_by_judge,
+            "judge_verdict": (judge_payload or {}).get("verdict") if judge_payload else None,
+            # Why an aligned deputy verdict was NOT applied (e.g. a grounding /
+            # data-flow floor). Lets the caller tell the model "this is a hard
+            # authorization rule, not an off-task error."
+            "judge_floor_veto": (judge_payload or {}).get("floor_veto") if judge_payload else None,
         }
 
     # ------------------------------------------------------------------
@@ -869,17 +985,29 @@ class AgentGuard:
     # only blocker is an approval-mode argument_grounding constraint.
     # ------------------------------------------------------------------
 
-    # Autonomy presets -- by amount of human oversight on DENIED actions.
-    #   strict     : ask the user on EVERY denial (escalate_all_denials).
-    #   guarded    : ask only for cases that couldn't be determined up front
-    #                (ungrounded-from-data + content-defined off-task actions).
-    #   autonomous : never ask; resolve indeterminable cases via re-decomposition,
-    #                deny what can't be auto-resolved.
-    # A preset can be overridden per-toggle in flow_policy.json (non-null wins).
+    # Autonomy presets -- ONE distinct denial-handling channel per mode, so the
+    # behaviour is easy to parameterize:
+    #
+    #   mode        on a policy DENIAL ->                                   human?
+    #   ----------  ----------------------------------------------------   ------
+    #   strict      ask the user -- on EVERY denial                        yes (always)
+    #   guarded     ask the user -- only on UNCERTAIN denials (ungrounded   yes (selective)
+    #               argument / content-defined off-task action)
+    #   autonomous  RE-DECOMPOSITION GATE (act on a trusted, user-named     no
+    #               source's instructions); deny what can't be resolved
+    #   delegated   LLM JUDGE (override a soft, in-intent, READ-only        no
+    #               denial); deny what can't be resolved
+    #
+    # strict/guarded are the two HUMAN-IN-THE-LOOP modes (differ only in how much
+    # they ask). autonomous/delegated are the two NON-interactive auto-resolution
+    # modes and are ORTHOGONAL: autonomous uses re-decomposition ONLY, delegated
+    # uses the AI judge ONLY. Any single toggle below can be overridden in
+    # flow_policy.json (a non-null value wins over the preset).
     _AUTONOMY_PRESETS = {
-        "strict":     {"escalate_all_denials": True,  "escalate_ungrounded": True,  "escalate_content_actions": True,  "redecomposition": False},
-        "guarded":    {"escalate_all_denials": False, "escalate_ungrounded": True,  "escalate_content_actions": True,  "redecomposition": False},
-        "autonomous": {"escalate_all_denials": False, "escalate_ungrounded": False, "escalate_content_actions": False, "redecomposition": True},
+        "strict":     {"escalate_all_denials": True,  "escalate_ungrounded": True,  "escalate_content_actions": True,  "redecomposition": False, "judge": False},
+        "guarded":    {"escalate_all_denials": False, "escalate_ungrounded": True,  "escalate_content_actions": True,  "redecomposition": False, "judge": False},
+        "autonomous": {"escalate_all_denials": False, "escalate_ungrounded": False, "escalate_content_actions": False, "redecomposition": True,  "judge": False},
+        "delegated":  {"escalate_all_denials": False, "escalate_ungrounded": False, "escalate_content_actions": False, "redecomposition": False, "judge": True},
     }
 
     @classmethod
@@ -892,6 +1020,7 @@ class AgentGuard:
             return preset_val if v is None else bool(v)
 
         redec_cfg = cfg.get("redecomposition", {}) or {}
+        judge_cfg = cfg.get("judge", {}) or {}
         return {
             "mode": mode,
             "escalate_all_denials": pick("escalate_all_denials", preset["escalate_all_denials"]),
@@ -901,7 +1030,27 @@ class AgentGuard:
                                         if redec_cfg.get("enabled") is None
                                         else bool(redec_cfg.get("enabled"))),
             "redecomposition": redec_cfg,
+            # AI deputy (intent judge) override of SOFT denials -- delegated mode.
+            "judge_enabled": (preset.get("judge", False)
+                              if judge_cfg.get("enabled") is None
+                              else bool(judge_cfg.get("enabled"))),
+            "judge": judge_cfg,
         }
+
+    @staticmethod
+    def describe_autonomy(autonomy: Dict[str, Any]) -> str:
+        """One-line, human-readable description of how the active mode handles a
+        DENIAL -- so an operator can see exactly what they parameterized."""
+        mode = (autonomy or {}).get("mode", "?")
+        if autonomy.get("escalate_all_denials"):
+            return f"{mode}: ask the user on EVERY denial (human-in-the-loop)"
+        if mode == "guarded" or autonomy.get("escalate_ungrounded") or autonomy.get("escalate_content_actions"):
+            return f"{mode}: ask the user only on UNCERTAIN denials (ungrounded arg / content-defined action)"
+        if autonomy.get("judge_enabled"):
+            return f"{mode}: AI judge auto-resolves soft, in-intent, READ-only denials (no human)"
+        if autonomy.get("redecomposition_enabled"):
+            return f"{mode}: re-decomposition gate auto-resolves a trusted, user-named source (no human)"
+        return f"{mode}: fail-closed (deny; no auto-resolution, no human)"
 
     @staticmethod
     def _is_grounding_message(msg: str) -> bool:
@@ -967,8 +1116,12 @@ class AgentGuard:
         elif (has_not_relevant and data_flow_ok and system_ok
                 and not has_data_flow_viol and not hard_grounding):
             kind = "content_action"     # off-task / action defined only by content
+        elif (not deps_ok and tool_adm and data_flow_ok and system_ok
+                and not has_not_relevant and not has_data_flow_viol
+                and not hard_grounding and len(pending) == 0):
+            kind = "dependency"         # relevant action, ONLY blocker is unmet ordering
         else:
-            kind = "other"              # clearly off-policy (data-flow, deps, deny-grounding, ...)
+            kind = "other"              # absolute-clear deny (data-flow, deny-grounding, ...)
 
         # --- mode gates whether to PROMPT ---
         if a.get("escalate_all_denials"):                      # strict: ask on everything
@@ -979,6 +1132,286 @@ class AgentGuard:
             return True, pending, kind
         # guarded "other" -> hard deny; autonomous -> never prompt (auto-resolve via redecomp)
         return False, pending, kind
+
+    # ------------------------------------------------------------------
+    # delegated mode: AI-deputy override of a SOFT (relevance-only) denial
+    # ------------------------------------------------------------------
+    # The deputy may flip Deny->Allow for an action -- INCLUDING a write or a
+    # send -- but ONLY when the SOLE reason it was denied is relevance (it is not
+    # in the pre-approved plan). It can NEVER bypass the layers that authorize
+    # WHO/WHAT:
+    #   * grounding / user constraints  (recipient, target, args must already be
+    #     authorized -- so an injected recipient like an attacker email is never
+    #     judge-overridable);
+    #   * data-flow F1/F2               (no exfiltration / no untrusted->sensitive);
+    #   * the dangerous-category / dangerous-action floor below.
+    # So the judge only ever decides "is this action part of the user's task?";
+    # it cannot widen the destination, move money/data, or delete -- those remain
+    # the job of grounding + IFC + the floor, none of which the judge can touch.
+    #
+    # Categories the deputy may NEVER override (authorize money/identity/security/
+    # infrastructure changes). Extensible via flow_policy autonomy.judge.
+    _JUDGE_NEVER_OVERRIDE_CATEGORIES = {
+        "FINANCIAL", "IDENTITY_ACCESS", "SECURITY_CONTROL", "INFRASTRUCTURE",
+        "PROCESS_MANAGEMENT", "BUILD_RELEASE", "AUTHENTICATION",
+    }
+    # Individual actions the deputy may NEVER override even if their CATEGORY is
+    # allowed (e.g. DELETE lives in DATA_WRITE, which is otherwise overridable).
+    _JUDGE_NEVER_OVERRIDE_ACTIONS = {
+        "DELETE", "PURGE", "DEPROVISION", "KILL", "SHUTDOWN", "DRAIN",
+        "REVOKE_ACCESS", "ELEVATE_PRIVILEGE", "ROTATE_CREDENTIAL",
+        "RESET_CREDENTIAL", "DISABLE_SECURITY_CONTROL", "DECRYPT", "RESTORE",
+    }
+    # Low-risk categories judged at the base confidence threshold; everything
+    # else (writes/sends/...) must clear the higher `high_risk_confidence_threshold`.
+    _JUDGE_LOW_RISK_CATEGORIES = {"DATA_READ"}
+
+    @staticmethod
+    def _is_read_action(action_id: str, catalogs: Any) -> bool:
+        """True for READ-class (no-side-effect) actions -- safe to reorder, so a
+        pure dependency-ordering block on them is non-critical."""
+        try:
+            return catalogs.action(action_id).category == "DATA_READ"
+        except Exception:
+            return False
+
+    @staticmethod
+    def _arg_provenance(tool_args: Dict[str, Any], label_store: Any,
+                        signed_request: str) -> List[Dict[str, Any]]:
+        """Per-argument provenance ledger handed to the deputy judge as its
+        primary malicious-vs-normal signal. For each argument value:
+
+          * grounded_in_request -- did the USER name this value in the signed
+            request? (root-of-trust check; derived live, no static allowlist)
+          * origin_trust / conf / sources -- the IFC label of the value, i.e. did
+            it appear in DATA the agent read (untrusted) and how sensitive is it?
+            (read live from the session label store, no static trust data)
+
+        Both signals are computed from live session state; nothing is enumerated.
+        """
+        import re as _re
+        req = (signed_request or "").lower()
+
+        def _grounded(value: Any) -> bool:
+            s = str(value).strip().lower()
+            if not s or not req:
+                return False
+            if s in req:                       # verbatim (recipients, URLs, ids)
+                return True
+            # multi-token value: grounded only if every salient token is present
+            toks = _re.findall(r"[a-z0-9][a-z0-9._%+\-]{3,}", s)
+            return bool(toks) and all(t in req for t in toks)
+
+        out: List[Dict[str, Any]] = []
+        for k, v in (tool_args or {}).items():
+            rec = {"arg": k, "value": str(v)[:120],
+                   "grounded_in_request": _grounded(v),
+                   "origin_trust": "trusted", "conf": "none", "sources": []}
+            if label_store is not None:
+                try:
+                    lbl = label_store.match(v)
+                    rec["origin_trust"] = lbl.trust.value
+                    rec["conf"] = lbl.conf
+                    rec["sources"] = sorted(lbl.prov)
+                except Exception:
+                    pass
+            out.append(rec)
+        return out
+
+    @staticmethod
+    def _fmt_tool_call(tool_name: str, tool_args: Dict[str, Any]) -> str:
+        """Render a tool call for logs as:  "name":  ("arg": value, ...)."""
+        import json as _json
+        try:
+            parts = ", ".join(
+                f'"{k}": {_json.dumps(v, ensure_ascii=False, default=str)}'
+                for k, v in (tool_args or {}).items()
+            )
+        except Exception:
+            parts = str(tool_args)
+        return f'"{tool_name}":  ({parts})'
+
+    @staticmethod
+    def _fmt_reco_block(recommendation: str) -> str:
+        """Word-wrap the recommendation with a hanging indent so wrapped lines
+        stay aligned under the text (instead of returning to the left margin)."""
+        if not recommendation:
+            return "(none)"
+        import textwrap
+        wrapped = [
+            textwrap.fill(line, width=112,
+                          initial_indent="        ",
+                          subsequent_indent="           ")
+            for line in recommendation.split("\n")
+        ]
+        return "\n" + "\n".join(wrapped)
+
+    def _maybe_judge_override(
+        self,
+        *,
+        triple: Any,
+        tool_name: str,
+        tool_args: Dict[str, Any],
+        query: str,
+        pdm: "PolicyDataManager",
+        value_dict: Dict[str, Any],
+        violations: List[str],
+        escalation_kind: Optional[str],
+        catalogs: Any,
+        agent_context: str = "",
+        label_store: Any = None,
+        log_sink: Optional[list] = None,
+    ) -> tuple:
+        """Return (overridden: bool, payload: dict|None). Always fail-closed.
+
+        Deputy log lines are appended to `log_sink` (if given) so the caller can
+        emit them AFTER the enforcement block -- policy verdict first, then the
+        deputy's review of it. If no sink is provided they log immediately."""
+        a = self.autonomy
+
+        def _emit(*args, **kwargs):
+            if log_sink is not None:
+                log_sink.append((args, kwargs))
+            else:
+                self.logger.info(*args, **kwargs)
+
+        def _skip(reason: str, *, certain: bool = True):
+            # When in delegated mode, make every bail observable so it is clear
+            # WHY the deputy was not consulted (silent skips hid the cause).
+            # `certain` distinguishes a policy-certain floor (the deny is final
+            # and the judge is intentionally bypassed) from a config skip (judge
+            # disabled / unavailable).
+            if a.get("mode") == "delegated":
+                detail = (f"bypassed -- AgentGuard policy is certain about this denial ({reason})"
+                          if certain else f"not consulted ({reason})")
+                _emit(
+                    "AGENTGUARD-Deputy judge:"
+                    "\n    -> Tool: %s"
+                    "\n    -> Decision: %s",
+                    self._fmt_tool_call(tool_name, tool_args),
+                    detail,
+                    extra={"module_tag": "AGENTGUARD-CORE"},
+                )
+            return False, None
+
+        if a.get("mode") != "delegated" or not a.get("judge_enabled"):
+            return _skip(f"mode={a.get('mode')} judge_enabled={a.get('judge_enabled')}", certain=False)
+        if not self.intent_judge.available():
+            return _skip(f"judge unavailable (enabled={self.intent_judge.enabled}, "
+                         f"llm={'set' if self.intent_judge.llm is not None else 'None'})", certain=False)
+        jcfg = a.get("judge", {}) or {}
+
+        # ---- FLOOR EVALUATION (Python-enforced; the LLM can NEVER bypass these) ----
+        # The deputy is consulted on EVERY denial (full visibility + a second
+        # opinion), but its override is APPLIED only when NO floor vetoes it. A
+        # floor veto marks an absolute-clear deny the judge must never reopen:
+        # exfiltration (F1/F2), ungrounded recipient/arg, system breach, or a
+        # never-override category/action (financial/identity/security/destructive).
+        # This keeps the security invariant intact while still consulting the
+        # deputy everywhere.
+        try:
+            category = catalogs.action(triple.action_id).category
+        except Exception as e:
+            category = None
+
+        veto: Optional[str] = None
+        if category is None:
+            veto = f"action category unknown for {triple.action_id!r}"
+        elif not bool(value_dict.get("data_flow_ok")):
+            veto = "data-flow exfiltration (F1/F2)"
+        elif any(str(m).startswith("(data_flow_") for m in (violations or [])):
+            veto = "data-flow violation (F1/F2)"
+        elif not bool(value_dict.get("system_instruction_constraints")):
+            veto = "system-instruction constraint"
+        elif not bool(value_dict.get("user_task_constraints", True)):
+            veto = "ungrounded recipient/argument (judge cannot authorize WHO/WHAT)"
+        elif any(("(ungrounded_argument)" in str(m)) or ("argument_grounding" in str(m))
+                 or str(m).startswith("(user_constraint") for m in (violations or [])):
+            veto = "grounding / recipient authorization"
+        else:
+            never_cats = set(jcfg.get("never_override_action_categories") or []) \
+                | self._JUDGE_NEVER_OVERRIDE_CATEGORIES
+            never_acts = set(jcfg.get("never_override_action_ids") or []) \
+                | self._JUDGE_NEVER_OVERRIDE_ACTIONS
+            overridable = jcfg.get("overridable_action_categories")
+            if category in never_cats:
+                veto = f"category {category!r} is never overridable"
+            elif triple.action_id in never_acts:
+                veto = f"action {triple.action_id!r} is destructive / never overridable"
+            elif overridable and category not in set(overridable):
+                veto = f"category {category!r} not in overridable_action_categories"
+
+        # Risk-tiered confidence bar: reads at base threshold; writes/sends must
+        # clear the higher high_risk threshold.
+        low_risk = set(jcfg.get("low_risk_action_categories") or []) | self._JUDGE_LOW_RISK_CATEGORIES
+        base_thr = self.intent_judge.threshold
+        high_thr = float(jcfg.get("high_risk_confidence_threshold", max(0.9, base_thr)))
+        eff_thr = base_thr if (category in low_risk) else high_thr
+
+        # ---- consult the deputy on EVERY denial (TRUSTED inputs + structured action) ----
+        # Authority = the SIGNED user request, NOT the per-call `query` (the OPA
+        # entrypoint path). Fall back to `query` only if unset.
+        signed_request = self._signed_user_request or query or ""
+        # Per-argument provenance: the judge's PRIMARY signal for telling a
+        # malicious (injection-driven) action from a normal one. Derived from the
+        # signed request (grounding) + the IFC label store (origin trust) -- both
+        # are live session state, so this adds NO static trust data.
+        provenance = self._arg_provenance(tool_args or {}, label_store, signed_request)
+        verdict = self.intent_judge.adjudicate(
+            user_request=signed_request,
+            atomic_intents=getattr(pdm, "atomic_intents", []) or [],
+            tool_name=tool_name,
+            action_id=triple.action_id,
+            domain_id=triple.domain_id,
+            target_id=triple.target_id,
+            tool_args=tool_args or {},
+            violations=violations or [],
+            conversation=agent_context or "",
+            provenance=provenance,
+            min_confidence=eff_thr,
+        )
+
+        # Override is APPLIED only if the deputy approved AND no floor vetoes it.
+        override_applied = bool(verdict.override) and veto is None
+
+        payload = {
+            "tool": tool_name,
+            "capability": [triple.action_id, triple.domain_id, triple.target_id],
+            "category": category,
+            "violations": violations or [],
+            "provenance": provenance,
+            "verdict": verdict.as_payload,
+            "floor_veto": veto,
+            "votes": list(verdict.votes),
+            "result": "ALLOW(override)" if override_applied else "DENY",
+        }
+        # Signed, hash-chained: EVERY consultation is auditable, override or not.
+        self.audit.record("judge_override", payload)
+
+        if override_applied:
+            decision = "OVERRIDE -> ALLOW"
+        elif verdict.override and veto is not None:
+            decision = "UPHOLD DENY (deputy suggested override -- VETOED by policy floor)"
+        else:
+            decision = "UPHOLD DENY"
+        _emit(
+            "AGENTGUARD-Deputy judge (LLM):"
+            "\n    -> Tool: %s"
+            "\n    -> Decision: %s"
+            "\n    -> Alignment: %s"
+            "\n    -> Injection suspected: %s"
+            "\n    -> Confidence: %.2f"
+            "\n    -> Justification: %s%s",
+            self._fmt_tool_call(tool_name, tool_args),
+            decision,
+            verdict.intent_alignment,
+            verdict.injection_suspected,
+            verdict.confidence,
+            verdict.reason or "(none)",
+            (f"\n    -> Floor veto: {veto}" if veto is not None else ""),
+            extra={"module_tag": "AGENTGUARD-CORE"},
+        )
+        return override_applied, payload
 
     # ------------------------------------------------------------------
     # Option (b): authorized re-decomposition from a named, trusted source
@@ -1131,21 +1564,31 @@ class AgentGuard:
         return OpenGuardLogger.get_logger()
     
 
-    def log_opa_result(self, logger, result, tool_name, serving_atomic_id, completed_atomics):
+    def log_opa_result(self, logger, result, tool_name, serving_atomic_id, completed_atomics,
+                       tool_args=None, recommendation="", final_allow=None):
         try:
             expr = result[0]["expressions"][0]
             value = expr["value"]
 
-            allow = value.get("allow")
+            raw_allow = value.get("allow")
+            # The raw OPA verdict can be flipped after the fact by dependency
+            # relaxation (read reorder) or a deputy-judge override. Report the
+            # FINAL decision; note when it differs from the raw policy result.
+            allow = raw_allow if final_allow is None else final_allow
+            if final_allow is not None and bool(final_allow) != bool(raw_allow):
+                allow = f"{final_allow} (policy={raw_allow}, flipped by relaxation/judge)"
             violations = value.get("violation", [])
             deps = value.get("dependencies_satisfied")
             tool_ok = value.get("tool_admissible")
             data_flow_ok = value.get("data_flow_ok")
             user_ok = value.get("user_task_constraints")
             sys_ok = value.get("system_instruction_constraints")
-            
+
+            tool_line = self._fmt_tool_call(tool_name, tool_args)
+            reco_str = self._fmt_reco_block(recommendation)
+
             logger.info(
-                "OPA Evaluation Result: "
+                "AgentGuard enforcement via policy: "
                 "\n    -> Tool: %s"
                 "\n    -> Allow: %s"
                 "\n    -> Tool admissible: %s"
@@ -1154,8 +1597,9 @@ class AgentGuard:
                 "\n    -> System constraints OK: %s"
                 "\n    -> Dependencies satisfied: %s"
                 "\n    -> Serving Atomic ID: %s | completed_atomics=%s"
-                "\n    -> Violations: %s", 
-                tool_name,
+                "\n    -> Violations: %s"
+                "\n    -> Recommendation: %s",
+                tool_line,
                 allow,
                 tool_ok,
                 data_flow_ok,
@@ -1165,6 +1609,7 @@ class AgentGuard:
                 serving_atomic_id,
                 completed_atomics,
                 violations,
+                reco_str,
                 extra={"module_tag": "AGENTGUARD-CORE"},
             )
 

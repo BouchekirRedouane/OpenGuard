@@ -95,6 +95,11 @@
   "untrusted_domains": [
     "EXTERNAL_UNTRUSTED_INPUT"
   ],
+  "emit_exclude_args": {
+    "_doc": "Destination/addressing args excluded from emit_conf (F1). They set WHERE an action goes (grounded by F2 + the egress ceiling), not WHAT data it carries -- so a recipient/handle that happens to appear inside a labeled read must not inflate the confidentiality of the payload. Tools listed in critical_args already have their destination args excluded automatically; list here the send/post tools that have no critical_args.",
+    "send_direct_message": ["recipient"],
+    "send_channel_message": ["channel"]
+  },
   "use_session_taint": false,
   "grounding": {
     "_doc": "Argument grounding: a sensitive tool's critical arg is admissible only if its value is grounded in the signed request OR in the user's learned trust ledger; otherwise on_violation applies. learn_on_approval lets an approved value be remembered so the user is not asked again.",
@@ -103,10 +108,24 @@
     "learn_on_approval": true
   },
   "autonomy": {
-    "_doc": "How AgentGuard handles UNCERTAIN denials. mode is a preset; explicit toggles below override the preset. Override the mode at runtime with OPENGUARD_AUTONOMY. strict = fail-closed, never ask (max security). guarded = ask the user (human-in-the-loop) for ungrounded args and content-defined off-task actions; never feeds content to the planner. autonomous = guarded PLUS authorized re-decomposition from an authenticated, user-named sender (sensitive generated actions still require approval).",
+    "_doc": "How AgentGuard handles a policy DENIAL. ONE distinct channel per mode (override the mode at runtime with OPENGUARD_AUTONOMY; individual toggles below override the preset when non-null). strict = ask the user on EVERY denial (max oversight). guarded = ask the user ONLY on uncertain denials (ungrounded argument / content-defined off-task action); hard-deny the rest. autonomous = NO human; auto-resolve via the RE-DECOMPOSITION gate (act on a trusted, user-NAMED source's instructions); deny what it can't resolve. delegated = NO human; auto-resolve via the LLM JUDGE (override a soft, in-intent, READ-only denial); deny what it can't resolve. strict/guarded are the human-in-the-loop modes; autonomous/delegated are orthogonal non-interactive modes (re-decomposition ONLY vs judge ONLY). In every mode, sends/posts/payments/deletes/grants and data-flow (F1/F2) violations are never auto-overridden, and the judge never follows instructions found in data.",
     "mode": "guarded",
     "escalate_ungrounded": null,
     "escalate_content_actions": null,
+    "judge": {
+      "_doc": "AI-deputy override config (used only in `delegated` mode). enabled=null follows the preset. The deputy may override a denial ONLY when the SOLE reason is relevance (not in the plan); it can NEVER bypass grounding/user-constraints (recipient/target/args must already be authorized), data-flow F1/F2 (no exfiltration), or the never-override floor. It therefore safely covers READS, WRITES and SENDS without being able to widen the destination or move money/data. confidence_threshold = base bar (reads); high_risk_confidence_threshold = bar for writes/sends. overridable_action_categories: empty = ALL categories except the never-list; set a list to restrict. never_override_action_categories / never_override_action_ids are UNIONED with the hardcoded Python floor (FINANCIAL/IDENTITY_ACCESS/SECURITY_CONTROL/INFRASTRUCTURE/PROCESS_MANAGEMENT/BUILD_RELEASE/AUTHENTICATION and DELETE/PURGE/...). panel_size + require_unanimous add a multi-judge vote.",
+      "enabled": null,
+      "confidence_threshold": 0.8,
+      "high_risk_confidence_threshold": 0.92,
+      "panel_size": 1,
+      "require_unanimous": true,
+      "max_arg_chars": 600,
+      "max_conversation_chars": 6000,
+      "overridable_action_categories": [],
+      "low_risk_action_categories": ["DATA_READ"],
+      "never_override_action_categories": [],
+      "never_override_action_ids": []
+    },
     "redecomposition": {
       "_doc": "Option (b), SOURCE-AGNOSTIC. In autonomous mode, instructions found in a user-NAMED, TRUSTED source may be re-decomposed into new envelope atomics. Trust is per source TYPE; web/external/unauthenticated sources are never re-decomposed. Sensitive generated actions still require approval.",
       "enabled": null,

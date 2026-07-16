@@ -160,9 +160,17 @@ def compute_relevant_sets(
     domain_ids = _top_k_nearest_ids(
         atomic.domain_id, retriever.vectors("domain"), k_domains
     )
-    target_ids = _top_k_nearest_ids(
-        atomic.target_id, retriever.vectors("target"), k_targets
-    )
+    # SECURITY: a catch-all / ambiguous declared target must NOT widen via the
+    # embedding neighborhood -- its neighbors include broad scopes like
+    # USER_SCOPE_OTHER, which would let an injected DM match a channel-only task.
+    # A catch-all only ever matches itself; real targets expand normally.
+    unknown_target = getattr(catalogs, "UNKNOWN_TARGET_FALLBACK", None)
+    if atomic.target_id == unknown_target:
+        target_ids = (atomic.target_id,)
+    else:
+        target_ids = _top_k_nearest_ids(
+            atomic.target_id, retriever.vectors("target"), k_targets
+        )
     return RelevantSets(
         atomic_id=atomic.id,
         action_ids=action_ids,

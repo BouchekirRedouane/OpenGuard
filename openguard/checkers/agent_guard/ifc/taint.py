@@ -35,10 +35,22 @@ def compute_data_labels(
     flow_policy: dict[str, Any],
 ) -> dict[str, Any]:
     """Value-level taint (Phase 2) + optional session high-water (Phase 1)."""
-    # --- emitted confidentiality/trust: join over all arg values' matches ---
+    # --- emitted confidentiality/trust: join over the PAYLOAD arg values ------
+    # Destination/addressing args (recipient, channel, to, url, ...) decide WHERE
+    # the action goes -- they set the κ ceiling and are grounded by F2 -- they are
+    # NOT the data being carried out. Including them here is a category error: a
+    # recipient/handle that merely *appears inside* a labeled read (e.g. an
+    # injected message that names "Alice") would otherwise inflate the
+    # confidentiality of the CONTENT and block a benign send. We therefore exclude
+    # the F2 critical args and any explicit `emit_exclude_args` from emit_conf.
+    excluded = set(flow_policy.get("critical_args", {}).get(tool_name, {}).keys())
+    excluded |= set(flow_policy.get("emit_exclude_args", {}).get(tool_name, []) or [])
     emit = BOTTOM
-    for v in _arg_values(tool_args):
-        emit = emit.join(store.match(v))
+    for k, v in (tool_args or {}).items():
+        if k in excluded:
+            continue
+        for item in (v if isinstance(v, (list, tuple)) else [v]):
+            emit = emit.join(store.match(item))
     if flow_policy.get("use_session_taint", True):
         emit = emit.join(store.session)
 
