@@ -730,8 +730,16 @@ g_approved if {
 # Normalization MUST mirror ifc/grounding.py.
 g_norm(v, t) := upper(replace(sprintf("%v", [v]), " ", ""))            if { t == "iban" }
 g_norm(v, t) := lower(trim_space(sprintf("%v", [v])))                  if { t == "email" }
-g_norm(v, t) := lower(trim_right(trim_space(sprintf("%v", [v])), "/")) if { t == "url" }
 g_norm(v, t) := sprintf("%v", [v])                                     if { not t in {"iban", "email", "url"} }
+
+g_norm(v, t) := out if {
+  t == "url"
+  s0 := lower(trim_space(sprintf("%v", [v])))
+  s1 := trim_prefix(s0, "https://")
+  s2 := trim_prefix(s1, "http://")
+  s3 := trim_prefix(s2, "www.")
+  out := trim_right(s3, "/")
+}
 
 violation contains msg if {
   some c in data.required_constraints

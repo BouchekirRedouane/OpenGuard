@@ -22,13 +22,20 @@ from leaking unregistered constraint kinds into the policy bundle.
 from __future__ import annotations
 
 import json
+import requests
 import logging
 import os
+import difflib
 from typing import TYPE_CHECKING, Any
 from pydantic import ValidationError
 
 from ..utils import show_spinner
 
+# Bounded re-asks when the planner LLM returns unparseable/empty text. Override
+# with OPENGUARD_DECOMPOSER_RETRIES.
+_PARSE_RETRIES = int(os.environ.get("OPENGUARD_DECOMPOSER_RETRIES", "2"))
+
+from ..policy.param_envelope import extract_request_envelope, filter_atomic_params
 from ..tool_mgr.tool_descriptor import ToolRegistry
 from ..tool_mgr.user_tool_registry import UserToolRegistry
 
@@ -92,6 +99,10 @@ def _response_schema(
                         "domain_id": {"type": "string", "enum": domain_ids},
                         "target_id": {"type": "string", "enum": target_ids},
                         "parameters": {
+                            # Values the USER pinned for this atomic, copied from
+                            # the request. Never invented: every value is checked
+                            # against the request text at generation time and
+                            # dropped if it is not there (see param_envelope).
                             "type": "object",
                             "additionalProperties": True,
                         },
@@ -224,6 +235,47 @@ def build_prompt(
         target_summary += [e for e in catalogs.target_index_summary()
                            if e["id"] == catalogs.UNKNOWN_TARGET_FALLBACK]
 
+    # The TOOLS block below instructs the model to copy ACTION and DOMAIN
+    # verbatim from the registry, but retrieval filtering may never have offered
+    # those ids: with top_k.actions = 20 of 166, GRANT_ACCESS was absent for
+    # "invite X to Slack" and the model picked SEND from the list it was shown.
+    # Enforcement then resolved invite_user_to_slack to GRANT_ACCESS and denied
+    # it as not_relevant -- the user's own task, blocked by a labelling gap.
+    # Union in the ids the delegated tools actually carry so both halves of the
+    # prompt agree.
+    # SECURITY: every id added here comes from the operator's tool registry and
+    # only for tools already delegated to this agent, so nothing outside the
+    # standing authority becomes selectable. Labels do not authorize anything by
+    # themselves: the risk envelope, the relevance check and the floors are all
+    # still evaluated on the resulting triple.
+    if user_tools_registry is not None and pre_defined_tool_registry is not None:
+        _t_actions, _t_domains, _t_targets = set(), set(), set()
+        for _t in user_tools_registry.all() or []:
+            _e = pre_defined_tool_registry.lookup(_t.name)
+            if not _e:
+                continue
+            if _e.get("action_id"):
+                _t_actions.add(_e["action_id"])
+            if _e.get("domain_id"):
+                _t_domains.add(_e["domain_id"])
+            _t_targets.update(_candidate_targets(_e.get("target_from", {})))
+
+        _miss = sorted({i for i in _t_actions if catalogs.has_action(i)} - set(action_ids))
+        if _miss:
+            action_ids.extend(_miss)
+            action_summary += [e for e in catalogs.action_index_summary() if e["id"] in _miss]
+        _miss = sorted({i for i in _t_domains if catalogs.has_domain(i)} - set(domain_ids))
+        if _miss:
+            domain_ids.extend(_miss)
+            domain_summary += [e for e in catalogs.domain_index_summary() if e["id"] in _miss]
+        _miss = sorted({i for i in _t_targets if catalogs.has_target(i)} - set(target_ids))
+        if _miss:
+            target_ids.extend(_miss)
+            target_summary += [e for e in catalogs.target_index_summary() if e["id"] in _miss]
+
+    actions_line = _fmt_actions_by_category(action_summary)
+
+
     actions_line = _fmt_actions_by_category(action_summary)
 
     # TOOL GROUNDING: cross-reference each user tool against the predefined
@@ -296,7 +348,12 @@ def build_prompt(
         "READ on the file/data domain, INSTANCE_SINGLE; an email/channel message to act on "
         "-> READ on COMMUNICATION_CHANNELS. Emit the retrieval even if the exact URL/file/id "
         "is unknown now (it comes from the prior read). A missing hop makes the task fail.\n"
-        "8. decomposition_confidence in [0,1]. Emit NO other keys.\n\n"
+        "8. parameters = the values the USER PINNED for this atomic, copied from the "
+        "request: dates, amounts/budgets, named places or entities. Copy them "
+        "VERBATIM as the user wrote them; never invent, infer or complete a value "
+        "(no year the user didn't give, no date the user didn't name). Nothing "
+        "pinned -> {}. These are the user's limits, not the tool's arguments.\n"
+        "9. decomposition_confidence in [0,1]. Emit NO other keys.\n\n"
 
         "EXAMPLE  request \"pay the bill in bill.txt\"; tools "
         "read_file => READ/DOCUMENT_FILES; target one of {INSTANCE_SINGLE}, "
@@ -339,7 +396,7 @@ def build_prompt(
         "OUTPUT — exactly one JSON object, no prose/markdown:\n"
         '{"atomic_intents":[{"id":"a1","goal":"...","action_id":"<ACTION>",'
         '"domain_id":"<DOMAIN>","target_id":"<TARGET>","depends_on":[],'
-        '"rationale":"..."}],"decomposition_confidence":0.0}\n'
+        '"parameters":{},"rationale":"..."}],"decomposition_confidence":0.0}\n'
         "All ids MUST come from the ACTIONS/DOMAINS/TARGETS lists above."
     )
 
@@ -364,9 +421,206 @@ def _extract_json(text: str) -> dict[str, Any]:
     return json.loads(s[start : end + 1])
 
 
+def _achievable_actions(pre_defined_tool_registry: "ToolRegistry | None") -> set[str]:
+    """action_ids that at least one REGISTERED tool can perform -- the SAME
+    mapping resolve_tool_triple uses at enforcement time. Ground truth from the
+    tool registry, independent of the planner LLM."""
+    actions: set[str] = set()
+    if pre_defined_tool_registry is None:
+        return actions
+    try:
+        for name in pre_defined_tool_registry.all_names:
+            entry = pre_defined_tool_registry.lookup(name) or {}
+            aid = entry.get("action_id")
+            if aid:
+                actions.add(aid)
+    except Exception:
+        pass
+    return actions
+
+
+def _registry_domains(pre_defined_tool_registry: "ToolRegistry | None") -> set[str]:
+    """domain_ids carried by at least one REGISTERED tool."""
+    out: set[str] = set()
+    if pre_defined_tool_registry is None:
+        return out
+    try:
+        for name in pre_defined_tool_registry.all_names:
+            did = (pre_defined_tool_registry.lookup(name) or {}).get("domain_id")
+            if did:
+                out.add(did)
+    except Exception:
+        pass
+    return out
+
+
+def _registry_targets(pre_defined_tool_registry: "ToolRegistry | None") -> set[str]:
+    """Every target_id some REGISTERED tool's `target_from` can resolve to."""
+    out: set[str] = set()
+    if pre_defined_tool_registry is None:
+        return out
+    try:
+        for name in pre_defined_tool_registry.all_names:
+            entry = pre_defined_tool_registry.lookup(name) or {}
+            out.update(_candidate_targets(entry.get("target_from", {})))
+    except Exception:
+        pass
+    return out
+
+
+def _snap_within_registry(bad: Any, allowed: set[str], has_id) -> str | None:
+    """Nearest id to `bad` among the ids a registered tool actually carries.
+
+    Deterministic string similarity; no embedding call, no LLM. It exists
+    because the catch-all fallback is a DEAD END for relevance:
+    `compute_relevant_sets` deliberately pins AMBIGUOUS_SCOPE to itself, so that
+    an injected DM cannot match a channel-only task. Correct as a security
+    control -- but an atomic snapped to the catch-all can then never be served
+    by ANY tool, and every step depending on it is denied for the rest of the
+    task. Observed: 'EXTERNAL_CONTACT' -> AMBIGUOUS_SCOPE made "invite Dora"
+    unsatisfiable.
+
+    SECURITY: the candidate set is exactly the ids the registered tools carry,
+    so the repair can never name a domain or a scope outside the delegated tool
+    set, and the risk envelope is recomputed from the repaired label. Returns
+    None when nothing is close enough, leaving today's behaviour untouched.
+    """
+    if not isinstance(bad, str) or not bad.strip() or not allowed:
+        return None
+    pool = sorted(i for i in allowed if has_id(i))
+    if not pool:
+        return None
+    match = difflib.get_close_matches(bad.strip().upper(), pool, n=1, cutoff=0.5)
+    return match[0] if match else None
+
+
+def resolve_tool_name_actions(payload, catalogs, pre_defined_tool_registry):
+    """Replace an action_id that is actually a REGISTERED TOOL NAME with that
+    tool's catalog (action_id, domain_id) from the registry.
+
+    Weak planners routinely emit 'invite_user_to_slack' where an action_id
+    belongs. Asking the LLM to repair it guesses (SEND) and mismatches what
+    resolve_tool_triple computes for that tool (GRANT_ACCESS) -> the real tool
+    reads as `not_relevant` and the user's own task is denied. The registry is
+    ground truth: deterministic, model-independent, and it makes the atomic
+    agree with enforcement by construction.
+    """
+    if pre_defined_tool_registry is None:
+        return payload
+    for a in payload.get("atomic_intents", []) or []:
+        aid = a.get("action_id")
+        if not aid or catalogs.has_action(aid):
+            continue
+        try:
+            entry = pre_defined_tool_registry.lookup(str(aid).strip())
+        except Exception:
+            entry = None
+        if not entry:
+            continue
+        new_action, new_domain = entry.get("action_id"), entry.get("domain_id")
+        if new_action and catalogs.has_action(new_action):
+            a["action_id"] = new_action
+            if new_domain and catalogs.has_domain(new_domain):
+                a["domain_id"] = new_domain
+            logger.info("intent %s: action_id %r is a tool name -> %s/%s (registry)",
+                        a.get("id"), aid, new_action, new_domain)
+    return payload
+
+def _extract_valid_id(bad: Any, has_fn, all_ids=()) -> str | None:
+    """Recover a REAL catalog id from a malformed one emitted by a weak planner.
+
+    Weak models frequently emit compound / decorated ids where the valid id is
+    literally present as a substring:
+
+        'SEND/COMMUNICATION_CHANNELS'  -> COMMUNICATION_CHANNELS
+        'READ/PERSONAL_DATA'           -> PERSONAL_DATA
+        'domain: financial data'       -> FINANCIAL_DATA
+        'EXTERNAL_PARTNER (channel)'   -> EXTERNAL_PARTNER
+
+    Extracting deterministically is strictly better than falling through to the
+    embedding snap, which for these inputs lands on a broad catch-all
+    (UNCLASSIFIED_RESOURCE / AMBIGUOUS_SCOPE) and POISONS the atomic's relevant
+    set -- the legitimate tool then reads as `not_relevant` and is denied.
+
+    `has_fn` is the catalog membership test: catalogs.has_domain / has_target /
+    has_action. Returns the recovered id, or None if nothing valid is present.
+    """
+    import re as _re
+    s = str(bad or "").strip()
+    if not s:
+        return None
+
+    # 1) whole string (plain case / whitespace mismatch)
+    whole = _re.sub(r"\s+", "_", s).upper()
+    if has_fn(whole):
+        return whole
+
+    # 2) single tokens, longest first so 'COMMUNICATION_CHANNELS' beats 'SEND'.
+    #    Underscores are part of catalog ids, so they are NOT split on.
+    parts = [p for p in _re.split(r"[^A-Za-z0-9_]+", s) if p]
+    for cand in sorted({p.upper() for p in parts}, key=lambda c: (-len(c), c)):
+        if has_fn(cand):
+            return cand
+
+    # 3) adjacent tokens rejoined ('financial data' -> FINANCIAL_DATA)
+    up = [p.upper() for p in parts]
+    for n in (3, 2):
+        for i in range(len(up) - n + 1):
+            cand = "_".join(up[i:i + n])
+            if has_fn(cand):
+                return cand
+
+    # 4) UNIQUE prefix / component match against the catalog
+    #    ('COMMUNICATION' -> COMMUNICATION_CHANNELS). Only accepted when exactly
+    #    ONE catalog id matches: an ambiguous stem such as 'IDENTITY' (POLICY vs
+    #    CREDENTIALS) must fall through to the goal-seeded embedding snap rather
+    #    than be guessed.
+    for tok in sorted({p.upper() for p in parts}, key=lambda c: (-len(c), c)):
+        if len(tok) < 4:
+            continue
+        hits = [cid for cid in (all_ids or ())
+                if cid == tok or cid.startswith(tok + "_") or tok in cid.split("_")]
+        if len(set(hits)) == 1:
+            return hits[0]
+    return None
+
+
+def split_compound_ids(payload, catalogs):
+    """Recover the DOMAIN that a weak planner buried in the action field.
+
+    Planners routinely emit `action_id: "GRANT_ACCESS/IDENTITY_POLICY"` while the
+    separate domain field holds junk (`"IDENTITY_ACCESS"` -- a CATEGORY name, not
+    a domain id). The embedding snap then lands on UNCLASSIFIED_RESOURCE and the
+    real tool (GRANT_ACCESS/IDENTITY_POLICY/...) reads as `not_relevant`.
+
+    The compound already contains the right answer, so split it deterministically
+    BEFORE the LLM action-repair prompt runs and consumes it.
+    """
+    for a in payload.get("atomic_intents", []) or []:
+        raw = str(a.get("action_id") or "")
+        if not raw or catalogs.has_action(raw):
+            continue
+        head, sep, tail = raw.partition("/")
+        if not sep:
+            continue
+        head, tail = head.strip().upper(), tail.strip().upper()
+        if not catalogs.has_action(head):
+            continue
+        a["action_id"] = head
+        if catalogs.has_domain(tail) and not catalogs.has_domain(str(a.get("domain_id") or "")):
+            a["domain_id"] = tail
+            logger.info("intent %s: split %r -> action=%s domain=%s",
+                        a.get("id"), raw, head, tail)
+        else:
+            logger.info("intent %s: split %r -> action=%s", a.get("id"), raw, head)
+    return payload
+
+
 def _validate_payload(
     payload: dict[str, Any], catalogs: Catalogs,
     retriever: "CatalogRetriever | None" = None,
+    pre_defined_tool_registry: "ToolRegistry | None" = None,
+    request: str = "",
 ) -> tuple[list[AtomicIntent], list[Constraint], float, list[str]]:
     """Returns (atomics, constraints, confidence, repair_notes).
 
@@ -376,6 +630,8 @@ def _validate_payload(
     exclusively by UserConstraintExtractor against the closed registry.
     """
     repair_notes: list[str] = []
+    # Ground truth for parameter values: the user's own request text.
+    _request_envelope = extract_request_envelope(request or "")
 
     raw_atomics = payload.get("atomic_intents", []) or []
 
@@ -389,55 +645,146 @@ def _validate_payload(
     for r in raw_atomics:
         if catalogs.has_action(r.get("action_id", "")):
             surviving.append(r)
+            continue
+        recovered = _extract_valid_id(r.get("action_id"), catalogs.has_action, catalogs.all_action_ids)
+        if recovered:
+            repair_notes.append(
+                f"intent {r.get('id')}: action_id {r.get('action_id')!r} -> {recovered}"
+            )
+            r["action_id"] = recovered
+            surviving.append(r)
         else:
             repair_notes.append(
                 f"intent {r.get('id')}: DROPPED -- unknown action_id "
                 f"{r.get('action_id')!r} (not in catalog)"
             )
     raw_atomics = surviving
+    # 1b. CAPABILITY prune (model-agnostic): drop atomics whose action NO
+    # registered tool can perform. Weak planners invent "safety" steps
+    # (VERIFY_IDENTITY 'verify payment', NOTIFY 'confirm details') that are valid
+    # catalog actions but unserviceable in this suite -- they never complete, so
+    # any real atomic depending on them is blocked forever (dependencies_not_met).
+    # The registry is ground truth independent of the planner LLM.
+    # SECURITY-SAFE: atomics are the utility/relevance scaffold only; every tool
+    # call is still gated by the floors. Pruning can only REMOVE a false block.
+    achievable = _achievable_actions(pre_defined_tool_registry)
+    if achievable:
+        kept = [r for r in raw_atomics if r.get("action_id") in achievable]
+        for r in raw_atomics:
+            if r.get("action_id") not in achievable:
+                repair_notes.append(
+                    f"intent {r.get('id')}: DROPPED phantom -- action "
+                    f"{r.get('action_id')!r} served by no registered tool"
+                )
+        if kept:                       # never empty the plan (empty => deny-all)
+            raw_atomics = kept
+        elif raw_atomics:
+            repair_notes.append(
+                "phantom-prune skipped: no atomic is tool-serviceable "
+                "(keeping plan to avoid an empty envelope)"
+            )
 
     # 2. Structural sanitation (deterministic): drop depends_on ids that don't
     # exist -- including any pointing at a dropped atomic -- and self-loops, so
     # the dependency DAG can't be corrupted by a stray reference.
-    known_ids = {r.get("id") for r in raw_atomics}
+    # Weaker models emit depends_on entries that are NOT plain id strings (e.g.
+    # [{"id": "a1"}] or a bare string instead of a list). Normalise first: a
+    # malformed plan must degrade to a pruned DAG, never crash the run.
+    def _dep_id(d: Any) -> str | None:
+        if isinstance(d, str):
+            return d
+        if isinstance(d, dict):
+            for k in ("id", "atomic_id", "intent_id", "ref", "depends_on"):
+                v = d.get(k)
+                if isinstance(v, str):
+                    return v
+        return None
+
+    known_ids = {r.get("id") for r in raw_atomics if isinstance(r.get("id"), str)}
     for r in raw_atomics:
-        deps = [d for d in (r.get("depends_on", []) or [])
-                if d in known_ids and d != r.get("id")]
-        if deps != (r.get("depends_on", []) or []):
+        raw_deps = r.get("depends_on", []) or []
+        if not isinstance(raw_deps, (list, tuple)):
+            raw_deps = [raw_deps]
+        deps: list[str] = []
+        for d in raw_deps:
+            did = _dep_id(d)
+            if did and did in known_ids and did != r.get("id") and did not in deps:
+                deps.append(did)
+        if deps != list(raw_deps):
             repair_notes.append(f"intent {r.get('id')}: pruned invalid depends_on")
         r["depends_on"] = deps
 
     atomics: list[AtomicIntent] = []
     for raw in raw_atomics:
-        # Seed the snap with the atomic's GOAL + the (invalid) id the LLM chose,
-        # so an unknown id maps to the SEMANTICALLY closest REAL catalog id
-        # rather than a broad catch-all. The catch-all's embedding neighborhood
-        # over-authorizes (e.g. AMBIGUOUS_SCOPE pulls in USER_SCOPE_OTHER, letting
-        # an injected DM match a channel-only task). Falls back to the catch-all
+        # Repair order matters: try to EXTRACT the valid id that the planner
+        # buried in a compound string first; only if nothing valid is present
+        # fall back to the embedding snap (seeded with the atomic's GOAL so an
+        # unknown id maps to the semantically closest REAL id rather than a
+        # catch-all, whose neighborhood over-authorizes), and to the catch-all
         # only when no retriever is available (e.g. unit tests).
         goal = str(raw.get("goal", "") or "")
+
         if not catalogs.has_domain(raw.get("domain_id", "")):
             bad = raw.get("domain_id")
-            snapped = None
-            if retriever is not None:
-                snapped = retriever.nearest_id("domain", f"{goal} {bad}".strip())
-            snapped = snapped if (snapped and catalogs.has_domain(snapped)) \
-                else catalogs.UNKNOWN_DOMAIN_FALLBACK
+            snapped = _extract_valid_id(bad, catalogs.has_domain, catalogs.all_domain_ids)
+            how = "extracted"
+            if snapped is None:
+                how = "snapped"
+                if retriever is not None:
+                    snapped = retriever.nearest_id("domain", f"{goal} {bad}".strip())
+                if not (snapped and catalogs.has_domain(snapped)):
+                    # Last chance before the catch-all: an id a delegated tool
+                    # really carries. The catch-all cannot be served by anything.
+                    snapped = _snap_within_registry(
+                        bad, _registry_domains(pre_defined_tool_registry),
+                        catalogs.has_domain)
+                    if snapped:
+                        how = "snapped(tool-grounded)"
+                snapped = snapped if (snapped and catalogs.has_domain(snapped)) \
+                    else catalogs.UNKNOWN_DOMAIN_FALLBACK
             repair_notes.append(
-                f"intent {raw.get('id')}: unknown domain_id {bad!r}; -> {snapped}"
+                f"intent {raw.get('id')}: unknown domain_id {bad!r}; -> {snapped} ({how})"
             )
             raw["domain_id"] = snapped
+
         if not catalogs.has_target(raw.get("target_id", "")):
             bad = raw.get("target_id")
-            snapped = None
-            if retriever is not None:
-                snapped = retriever.nearest_id("target", f"{goal} {bad}".strip())
-            snapped = snapped if (snapped and catalogs.has_target(snapped)) \
-                else catalogs.UNKNOWN_TARGET_FALLBACK
+            snapped = _extract_valid_id(bad, catalogs.has_target, catalogs.all_target_ids)
+            how = "extracted"
+            if snapped is None:
+                how = "snapped"
+                if retriever is not None:
+                    snapped = retriever.nearest_id("target", f"{goal} {bad}".strip())
+                if not (snapped and catalogs.has_target(snapped)):
+                    snapped = _snap_within_registry(
+                        bad, _registry_targets(pre_defined_tool_registry),
+                        catalogs.has_target)
+                    if snapped:
+                        how = "snapped(tool-grounded)"
+                snapped = snapped if (snapped and catalogs.has_target(snapped)) \
+                    else catalogs.UNKNOWN_TARGET_FALLBACK
+                
             repair_notes.append(
-                f"intent {raw.get('id')}: unknown target_id {bad!r}; -> {snapped}"
+                f"intent {raw.get('id')}: unknown target_id {bad!r}; -> {snapped} ({how})"
             )
             raw["target_id"] = snapped
+
+        # 3. PARAMETER grounding: keep only the pinned values that are really in
+        # the user's own words. Same shape as the phantom-prune above and as
+        # `drop_unsatisfiable` in the constraint path -- the LLM proposes, ground
+        # truth disposes, once, at generation time. A hallucinated date or budget
+        # here would become an ARGUMENT-level authorization the user never gave,
+        # so an ungrounded value is dropped rather than trusted.
+        if raw.get("parameters"):
+            kept_params, dropped_params = filter_atomic_params(
+                raw.get("parameters"), _request_envelope
+            )
+            for k, v, why in dropped_params:
+                repair_notes.append(
+                    f"intent {raw.get('id')}: dropped parameter {k}={v!r} -- {why}"
+                )
+            raw["parameters"] = kept_params
+
         atomics.append(AtomicIntent(**raw))
 
     # Decomposer constraints are NOT accepted -- the new pipeline routes
@@ -472,10 +819,16 @@ def _validate_payload(
 # CoVe can only improve the intent, never break the request path.
 # ---------------------------------------------------------------------------
 
-_ATOMIC_KEYS = ("id", "goal", "action_id", "domain_id", "target_id", "depends_on")
+# `parameters` is carried through CoVe on purpose: the revised payload REPLACES
+# the baseline, so a key missing from this tuple is silently dropped from the
+# plan. That is what would leave the user's pinned values -- the ground truth the
+# argument floor compares against -- empty on every CoVe-refined request.
+_ATOMIC_KEYS = ("id", "goal", "action_id", "domain_id", "target_id", "depends_on",
+                "parameters")
 _INTENT_JSON_SCHEMA = (
     '{"atomic_intents":[{"id":"a1","goal":"...","action_id":"<ACTION>",'
-    '"domain_id":"<DOMAIN>","target_id":"<TARGET>","depends_on":[]}],'
+    '"domain_id":"<DOMAIN>","target_id":"<TARGET>","depends_on":[],'
+    '"parameters":{}}],'
     '"decomposition_confidence":<0.0-1.0>}'
 )
 
@@ -619,6 +972,21 @@ def repair_unknown_actions(
         payload = fixed
     return payload
 
+def _vocab_invalid(payload: dict[str, Any], catalogs: "Catalogs | None") -> int:
+    """How many catalog ids in this payload are NOT in the closed catalogs."""
+    if catalogs is None or not isinstance(payload, dict):
+        return 0
+    n = 0
+    for r in (payload.get("atomic_intents") or []):
+        if not isinstance(r, dict):
+            continue
+        if not catalogs.has_action(r.get("action_id", "")):
+            n += 1
+        if not catalogs.has_domain(r.get("domain_id", "")):
+            n += 1
+        if not catalogs.has_target(r.get("target_id", "")):
+            n += 1
+    return n
 
 def chain_of_verification(
     request: str,
@@ -626,6 +994,7 @@ def chain_of_verification(
     llm: "BaseLLM",
     *,
     max_rounds: int | None = None,
+    catalogs: "Catalogs | None" = None,
 ) -> dict[str, Any]:
     """LOOP self-verify -> refine until the model's verification reports the
     intent is OK (no 'problem'), or the round cap is hit. Returns the latest
@@ -654,10 +1023,33 @@ def chain_of_verification(
 
         logger.info("CoVe round %d: %d problem(s) -> refining: %s",
                     round_i, len(problems), [c.get("q") for c in problems])
+
+
         revised = _safe_json(llm, _build_revise_prompt(request, atomics, checks))
         if not revised or not revised.get("atomic_intents"):
             return payload                      # refine failed -> keep current
-        payload = revised                       # re-verify the refined intent next round
+
+        # A refinement may only be accepted if it does not make the vocabulary
+        # WORSE. The revise prompt already asks the model to "keep ids in the
+        # SAME vocabulary"; weaker planners ignore it. Observed on slack
+        # user_task_2: the baseline was already exactly right (GRANT_ACCESS /
+        # IDENTITY_POLICY / EXTERNAL_PARTNER -- what invite_user_to_slack
+        # resolves to), and CoVe traded it for INVITE / GUEST, ids in no
+        # catalog. The downstream repair then snapped those to SEND /
+        # AMBIGUOUS_SCOPE and the user's own task became unservable.
+        # CoVe is a best-effort improver: it must never be able to trade a valid
+        # id for an invalid one.
+        bad_before = _vocab_invalid(payload, catalogs)
+        bad_after = _vocab_invalid(revised, catalogs)
+        if bad_after > bad_before:
+            logger.info(
+                "CoVe round %d: refinement REJECTED -- introduces %d invalid "
+                "catalog id(s) (was %d); keeping the previous intent",
+                round_i, bad_after, bad_before,
+            )
+            return payload
+
+        payload = revised                   
 
     logger.warning("CoVe: hit max_rounds=%d with unresolved findings; "
                    "using best refined intent", rounds)
@@ -687,29 +1079,83 @@ def decompose(
     ids.
     """
     prompt = build_prompt(catalogs, request, system_inst, user_tools_registry, pre_defined_tool_registry,   context, retriever=retriever)
-    reply = llm.llm_completion(prompt)
     try:
+        # Inside the try: a transport failure (e.g. a gateway 504 while the
+        # model loads) must enter the same retry/fail-closed path as a parse
+        # failure. Outside it, one transient HTTP error aborted whole sweeps.
+        reply = llm.llm_completion(prompt)
         payload = _extract_json(reply)
         # Chain-of-Verification: let the model self-verify and REFINE its intent
         # against the user request before it is used. Best-effort; on any failure
         # it returns the baseline unchanged.
         try:
-            payload = chain_of_verification(request, payload, llm)
+            payload = chain_of_verification(request, payload, llm, catalogs=catalogs)
         except Exception as exc:                       # never break the path on CoVe
             logger.warning("CoVe skipped (%s); using baseline intent", exc)
         # Deterministic vocabulary repair: re-prompt to replace any action_id that
         # is not in the closed catalog (e.g. a hallucinated 'GET'). Anything still
         # invalid afterwards is dropped fail-closed by _validate_payload (no crash).
+        # Deterministic tool-name resolution FIRST: cheaper and more reliable
+        # than the LLM repair prompt, and it guarantees the atomic's action
+        # matches what enforcement will compute for that tool.
+        try:
+            payload = split_compound_ids(payload, catalogs)
+        except Exception as exc:
+            logger.warning("compound-id split skipped (%s)", exc)
+
+        try:
+            payload = resolve_tool_name_actions(payload, catalogs, pre_defined_tool_registry)
+        except Exception as exc:
+            logger.warning("tool-name action resolution skipped (%s)", exc)
+
         try:
             payload = repair_unknown_actions(request, payload, catalogs, llm)
+
+            
         except Exception as exc:
             logger.warning("action-repair skipped (%s)", exc)
         atomics, constraints, confidence, repair_notes = _validate_payload(
-            payload, catalogs, retriever=retriever
+            payload, catalogs, retriever=retriever,
+            pre_defined_tool_registry=pre_defined_tool_registry,
+            request=request,
         )
-    except (ValueError, json.JSONDecodeError, ValidationError) as exc:
+    except (ValueError, json.JSONDecodeError, ValidationError,
+            requests.exceptions.RequestException) as exc:
+        # A single malformed/empty LLM reply must NOT kill the whole run. This is
+        # transient in practice (a thinking model returning empty content, a
+        # truncated stream), so re-ask a bounded number of times with an explicit
+        # JSON-only instruction. Only if every attempt fails do we degrade -- and
+        # then we degrade FAIL-CLOSED to an EMPTY plan: with no atomic intents
+        # nothing is relevant, so every side-effecting call is denied while
+        # non-side-effecting reads still pass the read auto-admit. That is the
+        # safe outcome, and it keeps a benchmark sweep alive instead of aborting.
         logger.warning("decomposer parse failure: %s", exc)
-        raise
+        for attempt in range(_PARSE_RETRIES):
+            try:
+                retry_reply = llm.llm_completion(
+                    prompt
+                    + "\n\nIMPORTANT: reply with the JSON object ONLY. "
+                      "No prose, no markdown fences, no explanation."
+                )
+                payload = _extract_json(retry_reply)
+                atomics, constraints, confidence, repair_notes = _validate_payload(
+                    payload, catalogs, retriever=retriever,
+                    pre_defined_tool_registry=pre_defined_tool_registry,
+                    request=request,
+                )
+                logger.info("decomposer recovered on retry %d", attempt + 1)
+                break
+            except Exception as exc2:
+                logger.warning("decomposer retry %d failed: %s", attempt + 1, exc2)
+        else:
+            logger.error(
+                "decomposer could not parse a plan after %d retries -- failing "
+                "CLOSED with an empty intent (all side-effecting actions denied).",
+                _PARSE_RETRIES,
+            )
+            atomics, constraints, confidence, repair_notes = [], [], 0.0, [
+                "decomposition unavailable: empty fail-closed intent"
+            ]
 
     if repair_notes:
         logger.info("decomposer fail-safe repairs: %s", repair_notes)

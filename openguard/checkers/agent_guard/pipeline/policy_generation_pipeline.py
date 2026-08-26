@@ -142,6 +142,24 @@ class PolicyGenerationPipeline(PolicyGenerationPipelineBase):
         system_constraints = self._load_system_constraints()
 
         all_constraints = list(user_constraints) + list(system_constraints)
+
+        # Satisfiability gate: never sign a REQUIRED constraint that is already
+        # false and can never become true. Such a constraint denies the user's
+        # task and an attacker's task identically, so it adds no security -- it
+        # only makes the episode unwinnable while scoring as a blanket deny.
+        # Dropping is LOUD (warning + rationale) because an unsatisfiable
+        # constraint is an extraction defect that must be fixed upstream.
+        from ..policy.constraint_registry import drop_unsatisfiable
+        all_constraints, unsatisfiable = drop_unsatisfiable(
+            all_constraints, log=self.logger)
+        for c, reason in unsatisfiable:
+            self.logger.warning(
+                "DROPPED unsatisfiable required constraint %r: %s | spec=%s | "
+                "rationale=%r",
+                c.get("kind"), reason, c.get("spec"), c.get("rationale"),
+                extra=_MODULE_TAG,
+            )
+
         if not all_constraints:
             return
 

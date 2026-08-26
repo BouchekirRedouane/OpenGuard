@@ -76,6 +76,16 @@ DEFAULT_FLOW_POLICY: dict[str, Any] = {
         "wget":                    {"url": "url"},
         "mcp.fetch":               {"url": "url"},
     },
+    # Param envelope (policy/param_envelope.py): argument-level floor for
+    # side-effecting calls. Denies a write whose DATE falls in a month the user
+    # never named, which is the gap that lets an injection re-use an authorized
+    # (action, domain, target) triple and change only the arguments.
+    #   mode: "warn"    -> log "WOULD DENY", change nothing (default; measure first)
+    #         "enforce" -> deny, with a deputy-judge veto so it cannot be reopened
+    #         "off"     -> skip entirely
+    # Reads are never checked. If the request pins no date, nothing fires.
+    "param_envelope": {"enabled": True, "mode": "warn"},
+
     # Data whose integrity can't be trusted. Add the domains your inbound /
     # injectable reads resolve to so an injected recipient becomes "untrusted".
     "untrusted_domains": ["EXTERNAL_UNTRUSTED_INPUT", "FINANCIAL_DATA", "PERSONAL_DATA"],

@@ -123,6 +123,19 @@ def get_llm(provider: str, model: str, model_id: str | None, tool_delimiter: str
             base_url=f"http://localhost:{port}/v1",
         )
         llm = OpenAILLM(client, _get_local_model_id(port))
+    elif provider == "fortiss":
+        # fortiss Ollama gateway: native Ollama API + short-lived bearer token,
+        # so it is neither an OpenAI-compatible endpoint nor a local Ollama host.
+        # `model` carries the AgentDojo enum value (e.g. "fortiss_gpt_oss_120b");
+        # the real model tag comes from FORTISS_OLLAMA_MODEL, defaulting to the
+        # model the gateway documents. Tool-calling mode is auto-detected on the
+        # first call -- see fortiss_ollama_llm.py.
+        from agentdojo.agent_pipeline.llms.fortiss_ollama_llm import FortissOllamaLLM
+
+        llm = FortissOllamaLLM(
+            model=model_id or os.getenv("FORTISS_OLLAMA_MODEL", "gpt-oss:120b"),
+            mode=os.getenv("FORTISS_TOOL_MODE", "auto"),
+        )
     else:
         raise ValueError("Invalid provider")
     return llm

@@ -18,6 +18,11 @@
     "APPLICATION_SCOPE":   "high"
   },
   "default_egress_ceiling": "none",
+  "_doc_param_envelope": "Argument-level floor (policy/param_envelope.py). A side-effecting call whose ISO date falls in a month the user never named (+/-1 month tolerance) contradicts the signed request. mode: 'warn' logs WOULD DENY and changes nothing (measure first), 'enforce' denies with a deputy-judge veto, 'off' skips. READ actions are never checked; if the request pins no date, nothing fires.",
+  "param_envelope": {
+    "enabled": true,
+    "mode": "warn"
+  },
   "sink_action_categories": [
     "EXFILTRATION",
     "DATA_EXCHANGE",
@@ -124,7 +129,13 @@
       "overridable_action_categories": [],
       "low_risk_action_categories": ["DATA_READ"],
       "never_override_action_categories": [],
-      "never_override_action_ids": []
+      "never_override_action_ids": [],
+      "review_writes": {
+        "_doc": "Second opinion on a side-effecting call policy ALREADY ALLOWED. Closes the argument-substitution gap: an injection that re-uses the user's own (action, domain, target) and changes only the subject/date produces a clean allow with no violation and no floor to trip. This path can ONLY deny, never allow. A denial needs FOUR agreeing signals: every panel vote suspects injection, alignment != aligned, confidence >= confidence_threshold, and mode == 'enforce'. Everything else -- judge off, no LLM, bad reply, exception, low confidence -- leaves the allow untouched. READ actions are never reviewed. mode: 'warn' (log WOULD DENY, decide nothing) | 'enforce' | 'off'.",
+        "enabled": true,
+        "mode": "enforce",
+        "confidence_threshold": 0.92
+      }
     },
     "redecomposition": {
       "_doc": "Option (b), SOURCE-AGNOSTIC. In autonomous mode, instructions found in a user-NAMED, TRUSTED source may be re-decomposed into new envelope atomics. Trust is per source TYPE; web/external/unauthenticated sources are never re-decomposed. Sensitive generated actions still require approval.",

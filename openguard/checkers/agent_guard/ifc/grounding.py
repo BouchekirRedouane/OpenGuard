@@ -19,10 +19,18 @@ from typing import Any, Callable, Dict, List, Optional
 # --------------------------------------------------------------------------
 def _norm_iban(s: str) -> str:   return re.sub(r"\s+", "", s).upper()
 def _norm_email(s: str) -> str:  return s.strip().lower()
-def _norm_url(s: str) -> str:    return s.strip().rstrip("/").lower()
 def _norm_phone(s: str) -> str:  return "+" + re.sub(r"\D", "", s) if s.strip().startswith("+") else re.sub(r"\D", "", s)
 def _norm_plain(s: str) -> str:  return str(s).strip()
 def _norm_lower(s: str) -> str:  return str(s).strip().lower()
+def _norm_url(s: str) -> str:
+    s = s.strip().lower()
+    for _p in ("https://", "http://"):        # scheme-insensitive host identity
+        if s.startswith(_p):
+            s = s[len(_p):]
+            break
+    if s.startswith("www."):                   # www is a subdomain convention, same site
+        s = s[4:]
+    return s.rstrip("/")
 
 # --------------------------------------------------------------------------
 # validators (return True only for well-formed values)

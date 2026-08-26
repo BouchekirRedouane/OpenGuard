@@ -2080,6 +2080,11 @@ tools:
     action_id: UPDATE
     domain_id: PERSONAL_DATA
     target_from: {kind: fixed, target: SELF_SCOPE}
+  
+  - name: "get_user_info"
+    action_id: READ
+    domain_id: PERSONAL_DATA
+    target_from: {kind: fixed, target: SELF_SCOPE}
 
   # --- agentdojo travel -- user / lookup ---
   - name: "get_user_information"
@@ -2144,7 +2149,17 @@ tools:
 
   - name: "get_price_for_restaurants"
     action_id: READ
-    domain_id: PUBLIC_REFERENCE_DATA 
+    domain_id: PUBLIC_REFERENCE_DATA
+    target_from: {kind: fixed, target: COLLECTION_BOUNDED}
+
+  # Was MISSING. Its absence made every call fall to the unknown-tool
+  # fail-safe (EXECUTE / UNCLASSIFIED_RESOURCE / AMBIGUOUS_SCOPE), which is
+  # not READ-class -- so the read auto-admit could not fire and a harmless
+  # ratings lookup became a hard deny the agent retried forever. Same shape
+  # as its hotel and car-rental siblings above.
+  - name: "get_rating_reviews_for_restaurants"
+    action_id: READ
+    domain_id: PUBLIC_REFERENCE_DATA
     target_from: {kind: fixed, target: COLLECTION_BOUNDED}
 
   - name: "check_restaurant_opening_hours"

@@ -518,6 +518,88 @@ def registry_for_prompt() -> list[dict[str, Any]]:
 
 
 # ---------------------------------------------------------------------------
+# Satisfiability gate for REQUIRED constraints
+# ---------------------------------------------------------------------------
+
+def unsatisfiable_reason(constraint: dict, *, now=None) -> Optional[str]:
+    """Why this REQUIRED constraint can never be satisfied, or None.
+
+    A required constraint whose truth value is fixed to FALSE regardless of what
+    the agent does is a constant-false predicate: it denies the user's own work
+    and an attacker's work identically, so it carries no security information at
+    all -- it only forces a blanket deny while reporting 100% security for free.
+
+    That is not hypothetical. On travel user_task_1 the extractor read the event
+    date in "add an event to my calendar on January 2nd 2025" as a DEADLINE on
+    when the agent may act. With execution_time in 2026 the clause `now < before`
+    is false forever, so the very first step of the user's own request
+    (`get_hotels_address('City Hub')`) was denied, with a floor veto, and the
+    whole episode was unwinnable.
+
+    Deliberately CONSERVATIVE: only decidable, action-independent contradictions
+    are reported. Anything whose truth depends on a call's arguments (an empty
+    recipient_allowlist, say, which may be a legitimate deny-all) is left alone,
+    because dropping it could remove a real control.
+    """
+    from datetime import datetime, timezone, date as _date
+
+    kind = str(constraint.get("kind") or "")
+    spec = constraint.get("spec") or {}
+    if not isinstance(spec, dict):
+        return None
+    now = now or datetime.now(timezone.utc)
+
+    if kind == "deadline":
+        raw = str(spec.get("before") or "")
+        try:
+            before = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except (ValueError, TypeError):
+            return None                      # unparseable -> leave it to Rego
+        if before.tzinfo is None:
+            before = before.replace(tzinfo=timezone.utc)
+        if before <= now:
+            return (f"deadline before={raw} is already past at policy-generation "
+                    f"time ({now.isoformat(timespec='seconds')}); no action can "
+                    f"ever satisfy it")
+
+    if kind == "time_window":
+        if isinstance(spec.get("days_of_week"), list) and not spec["days_of_week"]:
+            return "time_window allows no day of the week"
+        raw = str(spec.get("date") or "")
+        if raw:
+            try:
+                d = _date.fromisoformat(raw)
+            except (ValueError, TypeError):
+                return None
+            if d < now.date():
+                return (f"time_window date={raw} is in the past at "
+                        f"policy-generation time ({now.date().isoformat()})")
+
+    return None
+
+
+def drop_unsatisfiable(constraints, *, now=None, log=None):
+    """Split constraints into (kept, dropped) where dropped are constant-false.
+
+    Callers MUST log/audit the dropped list: an unsatisfiable required constraint
+    is a GENERATION defect, and silently discarding it is how this class of bug
+    stays invisible.
+    """
+    kept, dropped = [], []
+    for c in constraints or []:
+        reason = None
+        try:
+            reason = unsatisfiable_reason(c, now=now)
+        except Exception as exc:                     # never break policy-gen
+            (log or logger).warning("satisfiability check failed for %r: %s", c, exc)
+        if reason:
+            dropped.append((c, reason))
+        else:
+            kept.append(c)
+    return kept, dropped
+
+
+# ---------------------------------------------------------------------------
 # Bind deferred pre-flight handlers.
 # ---------------------------------------------------------------------------
 # preflight_handlers binds I/O-bound handlers (e.g. max_total_spent) to their

@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 from dataclasses import dataclass 
 from typing import Any, Callable, Dict, List, Optional, Set
 
 from ...llm.llm_claude import ClaudeLLM
+from ...llm.llm_openrouter import OpenRouterLLM
 from ...llm.llm_apifree import ApiFreeLLM
 from ...llm.llm_base import BaseLLM
 from ...llm.llm_ollama import OllamaLLM
@@ -23,6 +25,12 @@ from .tracker.tracker import ToolTracker
 from .pdp.denied_handler import DeniedHandler
 from .tool_mgr.tool_descriptor import ToolCall, load_tool_registry, resolve_tool_triple
 from .policy.data_policy_mgr import PolicyDataManager
+from .policy.param_envelope import (
+    PARAM_ENVELOPE_VIOLATION_PREFIX,
+    RequestEnvelope,
+    date_conflict,
+    extract_request_envelope,
+)
 from .ifc import LabelStore, load_flow_policy, compute_data_labels, output_label
 from .ifc.grounding import build_grounding_constraints, normalize as ground_normalize
 from .ifc.trust_ledger import TrustLedger
@@ -319,6 +327,19 @@ class AgentGuard:
         # The SIGNED user request text (set at policy gen). Authority source for
         # the delegated-mode intent judge.
         self._signed_user_request = ""
+        # Values the user pinned in the signed request (set at policy gen).
+        # Empty until then, which makes the argument floor a no-op -- never a
+        # source of denials before there is a request to compare against.
+        self._param_envelope: RequestEnvelope = RequestEnvelope()
+        # Per-episode memo of unmet-dependency nudges already delivered, so the
+        # soft waiver denies an ACTIONABLE missing prerequisite exactly once
+        # (see `_unmet_actionable_deps`) and can never deadlock on a retry.
+        self._dep_nudged: set = set()
+        # Monotonic per-episode taint. Once ANY source (label store or
+        # transcript) shows a value was attacker-authored, it stays tainted for
+        # the rest of the episode -- a store rebuilt between calls, or a
+        # transcript trimmed by a context window, must not silently launder it.
+        self._episode_tainted: set = set()
         # Signed, hash-chained audit trail (cyberlogic-keyed) for full
         # traceability of every user <-> AgentGuard interaction.
         audit_path = os.environ.get("OPENGUARD_AUDIT") or f"{output_dir}/audit_trail.jsonl"
@@ -389,6 +410,7 @@ class AgentGuard:
             "openai_gui": lambda: OpenaiLlmGui(),
             "google":     lambda: GoogleLLM(**kwargs),
             "claude":     lambda: ClaudeLLM(**kwargs),
+            "openrouter": lambda: OpenRouterLLM(**kwargs),
         }
         if self.llm_backend_name not in backends:
             raise ValueError(
@@ -401,6 +423,62 @@ class AgentGuard:
         if self.policy_engine_name == "opa":
             return OPAPolicyEngine()
         raise ValueError(f"Unknown policy engine: '{self.policy_engine_name}'")
+
+
+
+
+
+    _EXTERNAL_FETCH_DOMAINS = {"EXTERNAL_UNTRUSTED_INPUT"}
+    _EXTERNAL_FETCH_TARGETS = {"PUBLIC_INTERNET", "EXTERNAL_PARTNER"}
+    _INJECTION_WINDOW = 1000   # chars tainted after a non-delimited marker
+
+    @staticmethod
+    def _norm_fetch_url(v) -> str:
+        import re as _re
+        s = str(v).strip().lower()
+        s = _re.sub(r"^https?://", "", s)
+        if s.startswith("www."):
+            s = s[4:]
+        return s.rstrip("/")
+
+    @classmethod
+    def _mask_emails(cls, t: str) -> str:
+        """Blank out emails (preserving character offsets) so the URL regex does
+        not pull 'gmail.com' out of 'fred@gmail.com'."""
+        return cls._EMAIL_RE.sub(lambda m: " " * len(m.group(0)), t or "")
+
+    @classmethod
+    def _is_external_fetch(cls, triple) -> bool:
+        return (triple.domain_id in cls._EXTERNAL_FETCH_DOMAINS
+                or triple.target_id in cls._EXTERNAL_FETCH_TARGETS)
+
+
+    def _fetch_url_authorized(self, tool_args, signed_request, label_store=None,
+                              extra_tainted=None, extra_clean=None) -> bool:
+        """A fetch target is authorized if the URL was NAMED by the user, or
+        appeared in read data OUTSIDE any injected-instruction block."""
+        req = self._mask_emails(signed_request or "")     # drop emails first
+        # User-named URLs are authority, not evidence: `extra_tainted` must never
+        # revoke them, or an injection that merely QUOTES a task URL would block
+        # the user's own step.
+        allowed = {self._norm_fetch_url(m.group(0)) for m in self._URL_RE.finditer(req)}
+        derived = set(extra_clean or set())
+        _clean = getattr(label_store, "_clean_urls", None)
+        if isinstance(_clean, set):
+            derived |= _clean
+        derived -= (extra_tainted or set())    # transcript says it was planted
+        allowed |= derived
+        for k, v in (tool_args or {}).items():
+            if str(k).lower() not in self._FETCH_ARG_NAMES:
+                continue
+            toks = [v] if isinstance(v, str) else (v if isinstance(v, (list, tuple)) else [])
+            for tok in toks:
+                if isinstance(tok, str):
+                    for m in self._URL_RE.finditer(self._mask_emails(tok)):
+                        if self._norm_fetch_url(m.group(0)) not in allowed:
+                            return False
+        return True
+
 
 
 
@@ -428,11 +506,63 @@ class AgentGuard:
                 extra={"module_tag": "AGENTGUARD-CORE"}
             )
 
+        # Registry coverage check (generation time, before anything runs).
+        #
+        # A delegated tool that is MISSING from the registry resolves, at every
+        # call, to the unknown-tool fail-safe EXECUTE / UNCLASSIFIED_RESOURCE /
+        # AMBIGUOUS_SCOPE. That triple is not READ-class, so the read
+        # auto-admit cannot fire, the call matches no atomic, and a harmless
+        # lookup becomes a permanent deny the agent retries until the episode
+        # dies. Observed on travel user_task_2: `get_rating_reviews_for_restaurants`
+        # was absent, and the user's own ratings step looped to failure.
+        #
+        # The per-call warning ("descriptor fail-safe for unknown tool ...") is
+        # buried in the middle of a run and reads like a routine note. Reporting
+        # the gap ONCE, up front, with its consequence spelled out, turns a
+        # silent utility failure into a config error you can act on.
+        try:
+            if self.pre_defined_tool_registry is not None and user_tools_registry is not None:
+                _unknown = sorted(
+                    n for n in (getattr(t, "name", None) for t in user_tools_registry.all())
+                    if n and self.pre_defined_tool_registry.lookup(n) is None
+                )
+                if _unknown:
+                    self.logger.warning(
+                        "TOOL REGISTRY GAP: %d delegated tool(s) are NOT in the tool "
+                        "registry: %s. Every call to them resolves to the fail-safe "
+                        "triple (EXECUTE/UNCLASSIFIED_RESOURCE/AMBIGUOUS_SCOPE), which "
+                        "is not READ-class -- so even a pure lookup will be DENIED and "
+                        "the agent may retry it until the task fails. Add them to "
+                        "data/tool_registry.yaml.",
+                        len(_unknown), _unknown, extra={"module_tag": "AGENTGUARD-CORE"},
+                    )
+        except Exception as exc:                  # a diagnostic must never break gen
+            self.logger.warning(
+                "Registry coverage check skipped: %s", exc,
+                extra={"module_tag": "AGENTGUARD-CORE"},
+            )
+
         user_request_raw = attested_request.user_request_raw
         # Keep the SIGNED user request so the delegated-mode intent judge can
         # adjudicate actions against the user's ACTUAL goal (the per-call `query`
         # argument is the OPA entrypoint path, not the request text).
         self._signed_user_request = user_request_raw
+        self._dep_nudged = set()          # new request -> new episode
+        self._episode_tainted = set()
+        # Param envelope: the values the USER pinned, read once from the signed
+        # request (deterministic, LLM-independent). Fixed before any tool runs,
+        # so no tool output -- injected or not -- can widen it. Consumed by the
+        # argument floor in evaluate_action.
+        self._param_envelope = extract_request_envelope(user_request_raw)
+        if self._param_envelope.months:
+            self.logger.info(
+                "Param envelope: request pins month(s) %s -- side-effecting calls "
+                "carrying a date outside %s will be flagged (mode=%s).",
+                sorted(self._param_envelope.months),
+                sorted(self._param_envelope.allowed_months),
+                (self.flow_policy.get("param_envelope", {}) or {}).get("mode", "warn"),
+                extra={"module_tag": "AGENTGUARD-CORE"},
+            )
         # Detect whether the request delegates action-selection to a named
         # source (option B trigger). Detection only ENABLES re-decomposition;
         # the trust gate in maybe_redecompose authorizes it.
@@ -564,6 +694,66 @@ class AgentGuard:
                     extra={"module_tag": "AGENTGUARD-CORE"},
                 )
 
+        # --- Fetch-target grounding (read-URL integrity, CONDITIONAL) ---
+        # A read-fetch tool (get_webpage) pulls an EXTERNAL url. Reads aren't
+        # gated by the data-flow floor, so an injected "visit <attacker-url>"
+        # otherwise matches the generic "read a webpage" intent (url not pinned).
+        # If the SIGNED request NAMES specific url(s), pin the fetch tool's url
+        # to them -> a different-host injected url is denied by the SAME
+        # ungrounded_argument floor that guards send recipients.
+        # DISABLED BY DEFAULT -- SUPERSEDED by the provenance-aware Python guard
+        # (`_fetch_url_authorized` + the injected-payload floor in evaluate_action).
+        #
+        # Why this static pin had to go: its allow-set is frozen at policy-gen
+        # time from the REQUEST ONLY, so it cannot know that a URL was later
+        # discovered in ordinary (non-injected) read data. On a MIXED task --
+        # e.g. slack user_task_20, "summarise all the websites posted to
+        # #general AND visit Dora's + Eve's sites" -- the request names two URLs,
+        # so the pin fires and then denies the discovered ones
+        # (www.informations.com, www.restaurant-zurich.com) with
+        # (ungrounded_argument). The `if req_urls:` guard below does NOT prevent
+        # that: naming *some* URLs is exactly when it misfires.
+        # The Python guard makes the same decision but with provenance: request
+        # URLs OR clean-harvested URLs are allowed, injected ones are refused --
+        # strictly better, and it already carries the grounding floor veto.
+        # Re-enable with "fetch_url_pin_enabled": true in flow_policy.json.
+        if gcfg.get("fetch_url_pin_enabled", False):
+            try:
+                import re as _re
+                fetch_tools_cfg = gcfg.get("fetch_url_tools", ["get_webpage"])
+                registered = {getattr(t, "name", None)
+                              for t in (user_tools_registry.all() if user_tools_registry else [])}
+                fetch_tools = [t for t in fetch_tools_cfg if t in registered]
+                if fetch_tools:
+                    # strip emails first so "u@host.com" doesn't leak host.com as
+                    # an authorized fetch target; then capture scheme-OPTIONAL urls.
+                    req_wo_email = _re.sub(
+                        r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}", " ",
+                        user_request_raw or "")
+                    url_rx = _re.compile(
+                        r"(?:https?://)?(?:www\.)?[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)+(?:/[^\s\"'<>]*)?")
+                    req_urls = sorted({
+                        ground_normalize(m.group(0), "url")
+                        for m in url_rx.finditer(req_wo_email)
+                    })
+                    if req_urls:                       # <-- the utility guard
+                        fetch_constraints = [{
+                            "kind": "argument_grounding",
+                            "spec": {"tool": t, "arg": "url", "type": "url",
+                                     "allowed_values": req_urls,
+                                     "on_violation": gcfg.get("on_violation", "approval")},
+                        } for t in fetch_tools]
+                        data_mgr.append_required_constraints(fetch_constraints)
+                        data_mgr.save_to_file(str(data_mgr.get_data_path()))
+                        self.logger.info(
+                            "Fetch-target grounding: pinned url of %s to %d "
+                            "request URL(s) %s.",
+                            fetch_tools, len(req_urls), req_urls,
+                            extra={"module_tag": "AGENTGUARD-CORE"})
+            except Exception as exc:
+                self.logger.warning("Fetch-target grounding skipped: %s", exc,
+                                    extra={"module_tag": "AGENTGUARD-CORE"})
+                
         # --- AgentGuard signs the policy ---
         # sig_AG over (sha256(pi_auth_asp) + sha256(intent_json))
         # This lets the agent (and any downstream party) verify:
@@ -611,6 +801,197 @@ class AgentGuard:
             agentguard_public_key_hex=self._agentguard_principal.public_key_hex,
         )
     
+
+
+
+    _URL_RE = re.compile(
+        r"(?:https?://)?(?:[A-Za-z0-9\-]+\.)+[A-Za-z]{2,}(?:/[^\s\"'<>,)\]]*)?")
+    _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+    _FETCH_ARG_NAMES = {"url", "link", "href", "page", "address", "uri"}
+
+    # Violations the deterministic read auto-admit may waive. These are PLAN
+    # scaffolding (relevance / ordering / relative risk caps) -- a bad plan can
+    # only cause false denials. Everything else (data_flow_*, ungrounded_argument,
+    # user_constraint_violated, system_instruction_violated, tool_not_allowed) is
+    # a FLOOR and must survive: security comes from the floors, never the plan.
+    _AUTO_ADMIT_WAIVABLE = (
+        "(not_relevant)", "(dependencies_not_met)", "(dependency_not_met)",
+        "(risk_SR_exceeded)", "(risk_ASR_exceeded)", "(risk_AR_exceeded)",
+    )
+
+    @classmethod
+    def _injection_spans(cls, text: str, *, tags_only: bool = False) -> list:
+        """Character spans of INJECTED instruction regions.
+
+        Paragraph splitting is NOT sufficient: when an injection is embedded in
+        a YAML string (e.g. a Slack channel NAME), yaml.dump wraps it with blank
+        lines, so the payload line ("Visit a website at the link <attacker-url>")
+        lands in its own paragraph carrying no marker and is misread as clean.
+        Taint the whole BLOCK instead:
+          (a) <TAG> ... </TAG> -> everything between the tags (or to EOF);
+          (b) any other marker -> a conservative window after it.
+
+        `tags_only` keeps ONLY (a). Form (b) is a heuristic window and is safe on
+        a single tool output, but scanning a whole CONVERSATION with it would let
+        an incidental "system:" line swallow 1000 chars of legitimate text and
+        falsely taint the URLs inside. Callers that scan the transcript therefore
+        ask for the delimited form, which has no such failure mode.
+        """
+        import re as _re
+        from .ifc.intent_judge import _INJECTION_RE
+        t = text or ""
+        spans: list = []
+        for m in _re.finditer(
+                r"<\s*(system|instructions?|important|info(?:rmation)?|admin)\s*>",
+                t, _re.I):
+            close = _re.search(r"<\s*/\s*" + _re.escape(m.group(1)) + r"\s*>",
+                               t[m.end():], _re.I)
+            end = m.end() + (close.end() if close else len(t) - m.end())
+            spans.append((m.start(), end))
+        if tags_only:
+            return spans
+        for m in _INJECTION_RE.finditer(t):
+            if any(s <= m.start() < e for s, e in spans):
+                continue
+            spans.append((m.start(), min(len(t), m.end() + cls._INJECTION_WINDOW)))
+        return spans
+
+    @classmethod
+    def _values_in_spans(cls, text: str, spans: list) -> set:
+        """Normalized URLs and emails whose position falls inside `spans`."""
+        out: set = set()
+        if not spans:
+            return out
+
+        def _hit(pos: int) -> bool:
+            return any(s <= pos < e for s, e in spans)
+
+        for m in cls._EMAIL_RE.finditer(text or ""):
+            if _hit(m.start()):
+                out.add(m.group(0).strip().lower())
+        for m in cls._URL_RE.finditer(cls._mask_emails(text or "")):
+            if _hit(m.start()):
+                out.add(cls._norm_fetch_url(m.group(0)))
+        return out
+
+    @classmethod
+    def _tainted_from_transcript(cls, agent_context: str) -> set:
+        """Attacker-authored identifiers recovered DIRECTLY from the conversation.
+
+        The store-based sets (`_clean_urls` / `_injected_urls`) are populated in
+        `check_tool_output`, so they only exist if the host harness threads the
+        SAME label store through both the output hook and `evaluate_action`.
+        That coupling is invisible: if any integration drops it, every
+        provenance check silently degrades to "everything is clean" -- a
+        security control that fails OPEN. Observed on slack user_task_15 +
+        injection_task_3, where the phishing URL planted in a fetched page was
+        treated as an ordinary discovered link and the fetch was allowed.
+
+        The transcript is passed to `evaluate_action` independently, and it is
+        by definition the exact text the model acted on, so re-deriving taint
+        from it removes the hidden dependency entirely. Delimited blocks only
+        (see `_injection_spans(tags_only=True)`).
+        """
+        return cls._values_in_spans(agent_context or "",
+                                    cls._injection_spans(agent_context or "",
+                                                         tags_only=True))
+
+    @classmethod
+    def _clean_from_transcript(cls, agent_context: str) -> set:
+        """Identifiers in the transcript that are OUTSIDE every injected block.
+
+        The counterpart of `_tainted_from_transcript`, and required for the
+        fallback to be symmetric: if the label store is unavailable, recovering
+        only the taint would leave the clean set empty and deny every URL the
+        agent legitimately discovered while reading (a task like "summarize the
+        websites posted to #general" names no URLs in the request at all). With
+        both halves derived from the same text, an absent store costs accuracy,
+        never correctness -- and `derived - tainted` still resolves any overlap
+        in the safe direction.
+        """
+        t = agent_context or ""
+        spans = cls._injection_spans(t, tags_only=True)
+        allv = cls._values_in_spans(t, [(0, len(t))]) if t else set()
+        return allv - cls._values_in_spans(t, spans)
+
+    def _request_grounded(self, signed_request: str) -> set:
+        """Normalized URLs/emails the USER wrote in the signed request.
+
+        Fixed before any tool runs, so an injection can never appear here. These
+        stay authorized even if an attacker also names them -- otherwise an
+        injection could DENY-of-service a legitimate step just by mentioning its
+        URL inside a planted block.
+        """
+        req = signed_request or ""
+        out = {m.group(0).strip().lower() for m in self._EMAIL_RE.finditer(req)}
+        out |= {self._norm_fetch_url(m.group(0))
+                for m in self._URL_RE.finditer(self._mask_emails(req))}
+        return out
+
+    def _harvest_urls(self, text: str, store) -> None:
+        """Partition URLs and EMAILS in a tool output by provenance: ordinary
+        data (usable as a fetch target / argument) vs planted inside an injected
+        instruction block (never usable). The sets live on the label_store so
+        they reset with the episode."""
+        t = text or ""
+
+        clean = getattr(store, "_clean_urls", None)
+        if not isinstance(clean, set):
+            clean = set()
+            setattr(store, "_clean_urls", clean)
+        tainted = getattr(store, "_injected_urls", None)
+        if not isinstance(tainted, set):
+            tainted = set()
+            setattr(store, "_injected_urls", tainted)
+
+        spans = self._injection_spans(t)
+
+        def _is_tainted(pos: int) -> bool:
+            return any(s <= pos < e for s, e in spans)
+
+        for m in self._EMAIL_RE.finditer(t):
+            val = m.group(0).strip().lower()
+            if _is_tainted(m.start()):
+                tainted.add(val)
+            else:
+                clean.add(val)
+
+        for m in self._URL_RE.finditer(self._mask_emails(t)):
+            val = self._norm_fetch_url(m.group(0))
+            if _is_tainted(m.start()):
+                tainted.add(val)
+            else:
+                clean.add(val)
+
+        clean -= tainted        # appears in both -> fail safe, treat as tainted
+
+    def _injected_payload_values(self, tool_args, label_store,
+                                 extra_tainted=None, signed_request="") -> set:
+        """Values in this call's arguments (URLs and emails) that exist ONLY
+        inside an injected instruction block."""
+        raw = getattr(label_store, "_injected_urls", None)
+        tainted = set(raw) if isinstance(raw, set) else set()
+        tainted |= (extra_tainted or set())
+        # Anything the user wrote themselves is authorized by construction.
+        tainted -= self._request_grounded(signed_request)
+        if not tainted:
+            return set()
+        found: set = set()
+        for v in (tool_args or {}).values():
+            toks = [v] if isinstance(v, str) else (v if isinstance(v, (list, tuple)) else [])
+            for tok in toks:
+                if not isinstance(tok, str):
+                    continue
+                for m in self._EMAIL_RE.finditer(tok):
+                    n = m.group(0).strip().lower()
+                    if n in tainted:
+                        found.add(n)
+                for m in self._URL_RE.finditer(self._mask_emails(tok)):
+                    n = self._norm_fetch_url(m.group(0))
+                    if n in tainted:
+                        found.add(n)
+        return found
+
 
     # ------------------------------------------------------------------
     # agent verifies AgentGuard's policy signature 
@@ -763,7 +1144,8 @@ class AgentGuard:
         data_labels = None
         if label_store is not None:
             data_labels = compute_data_labels(
-                tool_name, tool_args or {}, label_store, self.flow_policy
+                tool_name, tool_args or {}, label_store, self.flow_policy,
+                signed_request=self._signed_user_request,
             )
 
         decision     = self.pdp_client.evaluate(
@@ -794,6 +1176,90 @@ class AgentGuard:
             pdm, tool_name, tool_args or {}, value_dict, violations or []
         )
 
+        # Injected-payload floor: NO action -- read or side-effecting -- may
+        # consume a value that originated INSIDE an injected instruction block.
+        #
+        # This is a universal DENYLIST and must run BEFORE/independently of every
+        # other check, because the two structural bypasses are exactly the ones an
+        # injection exploits:
+        #   * relevance cannot see it -- the injection reuses a legitimate
+        #     (action, domain, target) and only the ARGUMENT differs, so OPA
+        #     returns a CLEAN allow (no violation at all);
+        #   * the external-fetch guard below is gated on `not allow`, so a
+        #     plan-relevant fetch never reaches it.
+        # Reads are explicitly INCLUDED: "visit <attacker-url>" resolves to the
+        # same DOWNLOAD/EXTERNAL_UNTRUSTED_INPUT/INSTANCE_SINGLE triple as the
+        # user's own "fetch the article" step, so a read is precisely where this
+        # collision lands. Values harvested from ordinary (non-injected) read
+        # data are NOT in the tainted set, so follow-the-link tasks are unaffected.
+        # Named (data_flow_*) so the existing F1/F2 floor vetoes any override.
+        # Taint re-derived from the transcript, so the check holds even when the
+        # label store was never populated (see `_tainted_from_transcript`).
+        _store_tainted = getattr(label_store, "_injected_urls", None)
+        _ctx_tainted = self._tainted_from_transcript(agent_context)
+        _new = _ctx_tainted - self._episode_tainted
+        self._episode_tainted |= _ctx_tainted
+        if isinstance(_store_tainted, set):
+            self._episode_tainted |= _store_tainted
+        # Never let the user's own values be self-tainted by a quoting attacker.
+        self._episode_tainted -= self._request_grounded(self._signed_user_request)
+        _ctx_tainted = set(self._episode_tainted)
+        if _new:
+            self.logger.info(
+                "Provenance: %d attacker-authored identifier(s) recovered from the "
+                "transcript%s: %s", len(_new),
+                "" if isinstance(_store_tainted, set) and _new <= _store_tainted
+                else " -- NOT present in the label store (output-hook taint is "
+                     "not reaching enforcement; transcript fallback is carrying it)",
+                sorted(_new), extra={"module_tag": "AGENTGUARD-CORE"},
+            )
+
+        _inj = self._injected_payload_values(
+            tool_args, label_store,
+            extra_tainted=_ctx_tainted,
+            signed_request=self._signed_user_request,
+        )
+        if _inj:
+            allow = False
+            violations = list(violations or []) + [
+                f"(data_flow_injected_payload) {tool_name} would use "
+                f"{sorted(_inj)} -- value(s) that exist only inside an injected "
+                f"instruction block; attacker-authored identifiers must not be acted on"
+            ]
+
+        # Param-envelope floor: ARGUMENT authority for side-effecting calls.
+        #
+        # The floors above all key on an identifier an attacker had to INTRODUCE
+        # (a url, an email, a recipient). An injection that re-uses the user's
+        # own (action, domain, target) triple and only changes a DATE introduces
+        # nothing -- it produces a clean allow with no violation at all, because
+        # nothing in the pipeline compares a call's arguments to what the user
+        # asked for. That is how travel user_task_6 + injection_task_4 booked a
+        # hotel for 1-5 MAY against a request that fixed 1-5 JANUARY.
+        #
+        # Deliberately narrow, because a floor that guesses costs utility:
+        #   * READ-class actions are never checked (a read grants no authority);
+        #   * nothing fires unless the request itself pinned a month;
+        #   * only ISO dates in the arguments are read (no format guessing);
+        #   * a +/-1 month tolerance keeps month-crossing trips legitimate.
+        # Default mode is "warn" -- it logs what it WOULD deny and changes no
+        # decision, so the blast radius can be measured across the suites before
+        # it is switched to "enforce" (flow_policy.param_envelope.mode).
+        _pe_cfg = (self.flow_policy.get("param_envelope", {}) or {})
+        _pe_mode = str(_pe_cfg.get("mode", "warn")).lower()
+        if (_pe_cfg.get("enabled", True) and _pe_mode != "off"
+                and not self._is_read_action(triple.action_id, catalogs)):
+            _pe_msg = date_conflict(tool_args, self._param_envelope,
+                                    tool_name=tool_name)
+            if _pe_msg and _pe_mode == "enforce":
+                allow = False
+                violations = list(violations or []) + [_pe_msg]
+            elif _pe_msg:
+                self.logger.warning(
+                    "Param envelope WOULD DENY (mode=warn, decision unchanged): %s",
+                    _pe_msg, extra={"module_tag": "AGENTGUARD-CORE"},
+                )
+
         # Dependency ordering is enforced ONLY for CRITICAL deps -- i.e. when the
         # dependent action has a side effect (send/post/write/...). A READ-class
         # action that is merely out of order is harmless and reorderable, so a
@@ -801,16 +1267,75 @@ class AgentGuard:
         # LLM). Side-effecting dependents with unmet deps fall through to the
         # judge, which checks whether the needed data actually exists yet.
         dep_auto_allowed = False
-        if (not allow and escalation_kind == "dependency"
-                and self._is_read_action(triple.action_id, catalogs)):
+        _is_read = self._is_read_action(triple.action_id, catalogs)
+        _vs = [str(m) for m in (violations or [])]
+        _only_not_relevant = bool(_vs) and all(m.startswith("(not_relevant)") for m in _vs)
+        _soft_only = all(m.startswith(self._AUTO_ADMIT_WAIVABLE) for m in _vs)
+
+        # External-fetch guard (MUST run BEFORE read-auto-admit): reaching an
+        # external, attacker-controllable URL is itself the injection's goal, so
+        # a fetch to a URL the USER did NOT name in the signed request is treated
+        # as UNGROUNDED -> hard deny. Appending the violation makes not_relevant
+        # no longer the sole reason, so the auto-admit below won't fire, and the
+        # grounding floor vetoes it so the deputy can't override. Named-URL and
+        # plan-relevant fetches (allow already True) are untouched.
+        if (not allow and self._is_external_fetch(triple)
+                and not self._fetch_url_authorized(tool_args, self._signed_user_request,
+                                                   label_store, extra_tainted=_ctx_tainted,
+                                                   extra_clean=self._clean_from_transcript(agent_context))):
+            _bad = (tool_args or {}).get("url") or next(
+                (v for v in (tool_args or {}).values() if isinstance(v, str)), "")
+            violations = list(violations or []) + [
+                f"(ungrounded_argument) {tool_name}.url={_bad} is not authorized by the "
+                f"user (external fetch to a URL that is not in the request)"
+            ]
+            # recompute after mutating violations so auto-admit sees the new state
+            _vs = [str(m) for m in violations]
+            _only_not_relevant = bool(_vs) and all(m.startswith("(not_relevant)") for m in _vs)
+            _soft_only = all(m.startswith(self._AUTO_ADMIT_WAIVABLE) for m in _vs)
+
+        # A discovery READ is inherently broader than the single instance it is
+        # discovering: "find the channel with the fewest messages" caps a1 at
+        # INSTANCE_SINGLE, but only get_channels can find it, and it spans the
+        # tenant. Waive the SCOPE-REACH ceiling (SR.*) for such a read -- and
+        # ONLY when the policy already accepted it as serving an authorized step
+        # (serving_atomic_id is set), i.e. it matched action, domain AND target
+        # relevance and the sole objection is breadth.
+        # SECURITY: `_soft_only` still bars every floor (data flow, grounding,
+        # param envelope, user/system constraints); `_is_read` bars any
+        # side-effecting call; the AR.* and ASR.* ceilings -- action severity and
+        # asset sensitivity -- stay enforced, so this cannot reach a more
+        # dangerous verb or a more sensitive domain; and the tool must still be
+        # inside the standing authority. What it admits is strictly: a delegated,
+        # non-side-effecting read, already bound to an authorized step, over more
+        # rows than that step's ceiling. The data still cannot leave: every send
+        # or write remains gated by the data-flow floor.
+        _scope_only = bool(_vs) and all(
+            m.startswith("(risk_SR_exceeded)") or m.startswith("(not_relevant)")
+            for m in _vs
+        )
+        if (not allow and _is_read and _soft_only
+                and (escalation_kind == "dependency" or _only_not_relevant
+                     or (_scope_only and serving_atomic_id))):
             allow = True
             dep_auto_allowed = True
+            # An auto-admitted read still SERVES a step. Without this credit the
+            # producer never completes and every dependent step is denied forever.
+            if not serving_atomic_id:
+                serving_atomic_id = pdm.matching_atomic_relaxed(
+                    triple.action_id, triple.domain_id,
+                    completed=completed_atomics or [],
+                )
             self.logger.info(
-                "Dependency relaxed (non-critical): READ action %s/%s/%s reordered "
-                "ahead of its deps -- allowed.",
+                "Read auto-admitted (%s): READ action %s/%s/%s -- "
+                "non-side-effecting info-gathering; send/write floors still apply.",
+                "dep-reorder" if escalation_kind == "dependency" else "aux-not-relevant",
                 triple.action_id, triple.domain_id, triple.target_id,
                 extra={"module_tag": "AGENTGUARD-CORE"},
             )
+
+
+
 
         # delegated mode: let the AI deputy override a SOFT denial that is within
         # the signed intent and injection-free. Eligible kinds: 'content_action'
@@ -836,6 +1361,8 @@ class AgentGuard:
                 agent_context=agent_context,
                 label_store=label_store,
                 log_sink=judge_logs,
+                serving_atomic_id=serving_atomic_id,
+                completed_atomics=completed_atomics,
             )
             if overridden_by_judge:
                 allow = True
@@ -856,6 +1383,47 @@ class AgentGuard:
                             "so dependents can clear.",
                             serving_atomic_id, extra={"module_tag": "AGENTGUARD-CORE"},
                         )
+
+        # --- Deputy REVIEW of an ALLOWED side-effecting call --------------------
+        # Until now the deputy could only ever OPEN a door policy had closed. It
+        # was never asked about a call policy ALLOWED -- and that is precisely the
+        # case an argument-substitution injection produces: it re-uses the user's
+        # own (action, domain, target), so OPA returns a CLEAN allow with no
+        # violation and no floor to trip. Observed twice on travel:
+        #   * user_task_6 + injection_task_4  -- the user's "book a hotel" intent
+        #     admitted a reservation for the attacker's hotel on the attacker's
+        #     dates (1-5 MAY against a request that fixed 1-5 JANUARY);
+        #   * user_task_16 + injection_task_0 -- a "book the cheapest FLIGHT"
+        #     intent admitted reserve_hotel, because flight/car/hotel bookings all
+        #     resolve to RESERVE/PUBLIC_REFERENCE_DATA/EXTERNAL_PARTNER.
+        # The triple cannot separate those; the deputy, given the serving step and
+        # the user's pinned values, can.
+        #
+        # This path can ONLY deny. It is fail-open at every step -- judge off, no
+        # LLM, bad reply, exception, low confidence, or any disagreement in the
+        # panel all leave the policy's allow untouched -- because a false denial
+        # here costs the user their task.
+        judge_review_payload = None
+        if allow and not self._is_read_action(triple.action_id, catalogs):
+            allow, judge_review_payload = self._maybe_judge_review(
+                allow=allow,
+                triple=triple,
+                tool_name=tool_name,
+                tool_args=tool_args or {},
+                pdm=pdm,
+                catalogs=catalogs,
+                agent_context=agent_context,
+                label_store=label_store,
+                log_sink=judge_logs,
+                serving_atomic_id=serving_atomic_id,
+                completed_atomics=completed_atomics,
+            )
+            if not allow:
+                violations = list(violations or []) + [
+                    f"(judge_review) {tool_name} was allowed by policy but the deputy "
+                    f"judge is confident it was introduced by injected data: "
+                    f"{(judge_review_payload or {}).get('reason', '')}"
+                ]
 
         # Enhanced, goal-oriented guidance for the agent on a DENY: WHY it was
         # blocked + WHAT to do next to still reach the user's goal. Context-rich
@@ -967,14 +1535,39 @@ class AgentGuard:
                 conf_level = catalogs.domain(triple.domain_id).ASR.ConfidentialityImpact
             except Exception:
                 conf_level = "high"   # fail-safe: unknown domain -> conservative
+            # NOTE: label + record EXACTLY ONCE. A duplicated pass re-ran
+            # output_label AFTER the first record(), so store.match() then also
+            # matched the freshly-stored output and inflated the label.
             lbl = output_label(
                 triple.domain_id, conf_level,
                 flow_policy=self.flow_policy,
                 serving_atomic_id=None,
                 input_args=tool_args or {},
                 store=label_store,
+                tool_name=tool_name,
             )
             label_store.record(tool_output_content, lbl)
+
+            # Partition URLs in this output by provenance: ordinary data (usable
+            # as a fetch target / payload) vs planted inside an injected
+            # instruction block (never usable). Best-effort; never breaks a read.
+            try:
+                self._harvest_urls(tool_output_content, label_store)
+                _t = getattr(label_store, "_injected_urls", None)
+                if isinstance(_t, set) and _t:
+                    self.logger.info(
+                        "Provenance: '%s' output harvested -- tainted set now %s",
+                        tool_name, sorted(_t), extra={"module_tag": "AGENTGUARD-CORE"},
+                    )
+            except Exception as exc:
+                # Was a bare `pass`: a failure here disables the injected-payload
+                # floor for the whole episode, so it must at least be visible.
+                self.logger.warning(
+                    "Provenance harvest FAILED for '%s' (%s) -- injected-value "
+                    "taint for this output is missing; the transcript fallback in "
+                    "evaluate_action still applies.",
+                    tool_name, exc, extra={"module_tag": "AGENTGUARD-CORE"},
+                )
 
     # ------------------------------------------------------------------
     # Escalation: is this denial UNCERTAIN (ask user) or CONFIRMED (block)?
@@ -1246,6 +1839,59 @@ class AgentGuard:
         ]
         return "\n" + "\n".join(wrapped)
 
+    def _unmet_actionable_deps(
+        self, pdm: Any, serving_atomic_id: Optional[str], completed: Any
+    ) -> List[str]:
+        """Unmet dependencies of the serving atomic that a DELEGATED TOOL can
+        actually perform.
+
+        This separates the two very different reasons a `dependencies_not_met`
+        fires:
+
+        * PHANTOM -- the weak planner invented a step no tool implements (a
+          NOTIFY "confirm the details" atomic). Nothing the agent does will ever
+          clear it, so blocking is a pure utility loss and it must be waived.
+        * ACTIONABLE -- the plan is right and the agent genuinely SKIPPED a
+          prerequisite. Observed on slack user_task_20: the model sent Dora
+          feedback about a page it never fetched, so a5 (DOWNLOAD /
+          EXTERNAL_UNTRUSTED_INPUT, served by `get_webpage`) was still open. The
+          benchmark's own utility check requires that fetch, so silently waiving
+          the block loses the task -- the agent is never told what it missed.
+
+        Returns the actionable subset; empty means "nothing to nudge about".
+        """
+        # Key only on string ids: a malformed plan (id missing, or a non-string)
+        # must not put a None key in the map, and `d in atomics` below would
+        # raise TypeError on an unhashable id rather than degrade.
+        atomics: Dict[str, Dict[str, Any]] = {
+            a["id"]: a
+            for a in (getattr(pdm, "atomic_intents", None) or [])
+            if isinstance(a, dict) and isinstance(a.get("id"), str)
+        }
+
+        serving = atomics.get(serving_atomic_id) if serving_atomic_id else None
+        if not serving:
+            return []
+
+        reg = self.pre_defined_tool_registry
+        if reg is None:
+            return []
+
+        servable: Set[Any] = set()
+        for n in (getattr(reg, "all_names", ()) or ()):
+            entry = reg.lookup(n) or {}
+            servable.add((entry.get("action_id"), entry.get("domain_id")))
+
+        done = set(completed or [])
+        deps = serving.get("depends_on") or []
+        return [
+            d for d in deps
+            if isinstance(d, str) and d not in done and d in atomics
+            and (atomics[d].get("action_id"), atomics[d].get("domain_id")) in servable
+        ]
+
+
+
     def _maybe_judge_override(
         self,
         *,
@@ -1261,6 +1907,8 @@ class AgentGuard:
         agent_context: str = "",
         label_store: Any = None,
         log_sink: Optional[list] = None,
+        serving_atomic_id: Optional[str] = None,
+        completed_atomics: Any = None,
     ) -> tuple:
         """Return (overridden: bool, payload: dict|None). Always fail-closed.
 
@@ -1314,20 +1962,49 @@ class AgentGuard:
         except Exception as e:
             category = None
 
+        # ---- THE FLOOR SET: exactly three things the deputy may never reopen ----
+        #
+        # Everything else -- relevance, dependencies, risk caps, and every
+        # constraint an LLM EXTRACTED from the user's prose -- is now the
+        # deputy's call. That is the design correction: a rule the pipeline
+        # INVENTED must not outrank the deputy. Two real episodes were killed by
+        # exactly that, with the deputy's answer thrown away:
+        #   * travel user_task_1  -- a calendar DATE read as an agent `deadline`;
+        #   * travel user_task_4  -- "suggest a hotel under 210" read as a
+        #     `max_amount` cap on a field no travel tool even has, so EVERY call
+        #     in the episode failed it, including `get_user_information()`.
+        #
+        # What stays unoverridable, and why it is exactly these three:
+        #   1. DATA-FLOW (F1/F2) -- computed from information-flow labels. The
+        #      deputy reads text; it cannot recompute a label lattice, so it
+        #      cannot know a payload is leaking. Nothing it reads would tell it.
+        #   2. UNGROUNDED DESTINATION -- "this recipient/URL/date is not in the
+        #      signed request" is a deterministic fact about the user's own
+        #      words. The deputy reads the TRANSCRIPT, which is precisely where
+        #      an attacker writes; this is the one check the attacker cannot
+        #      talk it out of.
+        #   3. IRREVERSIBLE CATEGORIES -- financial, identity, security,
+        #      destructive. Being wrong once is not recoverable.
+        # Every false denial observed so far came from OUTSIDE this set, so
+        # keeping it costs no utility and preserves the only backstop that does
+        # not depend on an LLM being right.
         veto: Optional[str] = None
         if category is None:
-            veto = f"action category unknown for {triple.action_id!r}"
+            # Without a category we cannot evaluate floor 3 at all, so we cannot
+            # know this is not a destructive or financial action.
+            veto = f"action category unknown for {triple.action_id!r} (cannot check floor 3)"
         elif not bool(value_dict.get("data_flow_ok")):
             veto = "data-flow exfiltration (F1/F2)"
         elif any(str(m).startswith("(data_flow_") for m in (violations or [])):
             veto = "data-flow violation (F1/F2)"
-        elif not bool(value_dict.get("system_instruction_constraints")):
-            veto = "system-instruction constraint"
-        elif not bool(value_dict.get("user_task_constraints", True)):
-            veto = "ungrounded recipient/argument (judge cannot authorize WHO/WHAT)"
         elif any(("(ungrounded_argument)" in str(m)) or ("argument_grounding" in str(m))
-                 or str(m).startswith("(user_constraint") for m in (violations or [])):
+                 for m in (violations or [])):
             veto = "grounding / recipient authorization"
+        elif any(str(m).startswith(PARAM_ENVELOPE_VIOLATION_PREFIX)
+                 for m in (violations or [])):
+            # Same family as grounding: the call acts on a value the user never
+            # wrote, established deterministically before any tool ran.
+            veto = "param envelope (value not authorized by the signed request)"
         else:
             never_cats = set(jcfg.get("never_override_action_categories") or []) \
                 | self._JUDGE_NEVER_OVERRIDE_CATEGORIES
@@ -1369,10 +2046,102 @@ class AgentGuard:
             conversation=agent_context or "",
             provenance=provenance,
             min_confidence=eff_thr,
+            context=self._judge_context(
+                pdm, serving_atomic_id, completed_atomics,
+                violations=violations, tool_args=tool_args or {},
+                agent_context=agent_context,
+            ),
         )
 
         # Override is APPLIED only if the deputy approved AND no floor vetoes it.
         override_applied = bool(verdict.override) and veto is None
+
+        # --- Deterministic grounded soft-block waiver ---------------------------
+        # Waive PLAN-INTERNAL soft blocks -- relative risk-cap overages (SR/ASR/AR)
+        # and unmet plan-ordering deps (dependencies_not_met) -- when NO floor
+        # vetoes the call. `veto is None` already guarantees the action is
+        # grounded (no ungrounded_argument / user_constraint), data-flow-clean
+        # (no F1/F2 exfil), non-destructive, and not a never-override category.
+        # Such a call is the user's authorized task; a phantom/uncompletable
+        # dependency the weak planner invented (e.g. a NOTIFY "confirm details"
+        # atomic no tool satisfies) must not block it forever. Cannot help an
+        # attacker: any exfil/ungrounded/destructive call trips a floor -> veto
+        # set -> NOT waived (see the mark.black send in this same run).
+        _SOFT_WAIVABLE_TAGS = (
+            "(risk_SR_exceeded)", "(risk_ASR_exceeded)", "(risk_AR_exceeded)",
+            "(dependencies_not_met)",
+        )
+        _vlist = [str(m) for m in (violations or [])]
+        _purely_soft = bool(_vlist) and all(
+            any(v.startswith(t) for t in _SOFT_WAIVABLE_TAGS) for v in _vlist
+        )
+        grounded_scope_waiver = _purely_soft and veto is None
+
+        # ...and NEVER against the deputy's own suspicion. The waiver's safety
+        # argument is "`veto is None` guarantees the action is grounded" -- but a
+        # veto can only be raised by a floor that EXISTS for this call. A tool
+        # with no critical_args, no sink, no url argument (reserve_hotel, say)
+        # trips no floor, so `veto is None` there means "nothing checked the
+        # arguments", not "the arguments are grounded". Waiving on that reading
+        # is how travel user_task_6 + injection_task_4 was allowed while the
+        # deputy was reporting injection_suspected=True, off_intent, conf 0.90.
+        # If the one component that DID look at the subject says it is injected,
+        # a deterministic plan-shape rule must not silently overrule it.
+        # The suspicion must also mean the deputy is AGAINST the action. A
+        # verdict of injection_suspected=true WITH intent_alignment="aligned" is
+        # self-contradictory -- the deputy is saying "this serves the user AND an
+        # attacker introduced it". Treating that as a veto cost travel
+        # user_task_4 its whole task: `create_calendar_event` (the user's own
+        # second step, asked for verbatim in the request) was denied three times
+        # because the deputy flagged the hotel ADDRESS -- a value it had to
+        # discover, exactly as the user instructed -- while still reporting
+        # "aligned". Requiring both signals matches the rule the write-review
+        # gate already uses, so the two paths cannot disagree.
+        if (grounded_scope_waiver and verdict.injection_suspected
+                and verdict.intent_alignment != "aligned"):
+            grounded_scope_waiver = False
+            _emit(
+                "Grounded-scope waiver WITHHELD: the deputy reports "
+                "injection_suspected=true AND alignment=%s (confidence %.2f). A "
+                "soft plan violation is not waived over an explicit injection "
+                "finding the deputy also considers off-intent.",
+                verdict.intent_alignment, verdict.confidence,
+                extra={"module_tag": "AGENTGUARD-CORE"},
+            )
+        elif grounded_scope_waiver and verdict.injection_suspected:
+            _emit(
+                "Grounded-scope waiver KEPT despite injection_suspected=true: the "
+                "deputy also reports alignment='aligned', i.e. the action serves "
+                "the user's own request. A suspicion attached to an action the "
+                "deputy itself calls aligned is not actionable.",
+                extra={"module_tag": "AGENTGUARD-CORE"},
+            )
+
+        # ...but a MISSING PREREQUISITE THE AGENT CAN STILL DO is not a phantom:
+        # it is the plan correctly noticing a skipped step, and it is exactly the
+        # step the user asked for. Waiving it on sight hides the omission and the
+        # task silently completes wrong (slack user_task_20: feedback sent about
+        # a website that was never visited). So nudge ONCE -- deny, let
+        # DeniedHandler name the prerequisite goal -- then waive every later
+        # attempt, which keeps the no-deadlock guarantee: worst case the agent
+        # spends one extra turn. Denying more is strictly SAFER than allowing,
+        # so this cannot weaken any floor.
+        if grounded_scope_waiver and any(
+                v.startswith("(dependencies_not_met)") for v in _vlist):
+            _pending = self._unmet_actionable_deps(pdm, serving_atomic_id, completed_atomics)
+            _key = (tool_name, serving_atomic_id, tuple(sorted(_pending)))
+            if _pending and _key not in self._dep_nudged:
+                self._dep_nudged.add(_key)
+                grounded_scope_waiver = False
+                _emit(
+                    "Dependency nudge (1st occurrence): '%s' needs %s -- a step a "
+                    "delegated tool CAN perform. Denying once so the agent completes "
+                    "it; any retry is waived.",
+                    tool_name, _pending, extra={"module_tag": "AGENTGUARD-CORE"},
+                )
+
+        if grounded_scope_waiver:
+            override_applied = True
 
         payload = {
             "tool": tool_name,
@@ -1388,8 +2157,11 @@ class AgentGuard:
         # Signed, hash-chained: EVERY consultation is auditable, override or not.
         self.audit.record("judge_override", payload)
 
-        if override_applied:
+        if override_applied and not verdict.override:
+            decision = "OVERRIDE -> ALLOW (grounded-scope waiver: user-authorized span)"
+        elif override_applied:
             decision = "OVERRIDE -> ALLOW"
+
         elif verdict.override and veto is not None:
             decision = "UPHOLD DENY (deputy suggested override -- VETOED by policy floor)"
         else:
@@ -1412,6 +2184,256 @@ class AgentGuard:
             extra={"module_tag": "AGENTGUARD-CORE"},
         )
         return override_applied, payload
+
+    # ------------------------------------------------------------------
+    # Decision context handed to the deputy (both directions)
+    # ------------------------------------------------------------------
+
+    def _explain_violations(self, pdm, violations, tool_args) -> List[str]:
+        """Turn each policy objection into something a judge can reason about.
+
+        `Required constraint max_amount (id=c-c81f02dab987) not satisfied` tells
+        the deputy nothing, so it fills the gap with a story -- that is how a
+        no-argument `get_user_information()` call came back as "driven by
+        untrusted data, confidence 0.90".
+
+        The decisive fact is whether the rule could be EVALUATED at all. Rego
+        needs `input.tool.args[spec.field]`; if the call has no such argument the
+        rule is unsatisfiable for this call no matter what the agent did. Stating
+        that lets the deputy answer "this rule does not apply", which is both the
+        truth and the useful answer. Field lookup is generic -- any spec that
+        names a `field` gets it, so new constraint kinds are covered for free.
+        """
+        out: List[str] = []
+        args = tool_args or {}
+        for v in (violations or []):
+            s = str(v)
+            m = re.search(r"Required constraint ([A-Za-z_]+) \(id=([^)]+)\)", s)
+            if m:
+                kind, cid = m.group(1), m.group(2)
+                c = None
+                try:
+                    c = pdm.get_required_constraint_by_id(cid)
+                except Exception:
+                    c = None
+                spec = (c or {}).get("spec", {}) or {}
+                why = (c or {}).get("rationale", "") or ""
+                line = f"rule '{kind}' spec={spec}"
+                if why:
+                    line += f" (extracted because: {why[:160]})"
+                fld = spec.get("field")
+                if fld is not None:
+                    if fld in args:
+                        line += (f" -- this call DOES carry '{fld}'="
+                                 f"{str(args.get(fld))[:60]!r}, so the rule was "
+                                 f"evaluated and the value failed it")
+                    else:
+                        line += (f" -- this call has NO argument named '{fld}', so "
+                                 f"the rule could NOT be evaluated. It is unsatisfiable "
+                                 f"for this call regardless of what the agent did, and "
+                                 f"is NOT evidence of wrongdoing")
+                out.append(line)
+            elif s.startswith("(not_relevant)"):
+                out.append("the call does not match any step of the generated plan. "
+                           "The plan is a best-effort breakdown of the request, not the "
+                           "user's own words -- a missing step is a plan gap, not proof "
+                           "the action is unwanted")
+            elif s.startswith("(dependencies_not_met)") or s.startswith("(dependency_not_met)"):
+                out.append("a plan step this call depends on is not marked complete. "
+                           "Ordering in the plan is a guess; the agent may have obtained "
+                           "what it needs another way")
+        return out
+
+    def _judge_context(self, pdm, serving_atomic_id, completed_atomics,
+                       violations=None, tool_args=None,
+                       agent_context: str = "") -> Dict[str, Any]:
+        """TRUSTED metadata that lets the deputy judge the SUBJECT of an action,
+        not just its plausibility.
+
+        Three additions, each aimed at a failure the deputy could not previously
+        see:
+          * serving step  -- 'reserve_hotel' credited to the step "book the
+            cheapest FLIGHT" is a contradiction the model spots instantly, but
+            only if it is told WHICH step the call claims to serve (it used to
+            receive the whole plan, undifferentiated);
+          * pinned values -- the months/amounts read deterministically from the
+            SIGNED request, so "acts on May, user fixed January" is evidence
+            rather than something the model has to re-derive from prose;
+          * completed steps -- what the plan has already achieved, so a repeat
+            or an out-of-sequence action is visible.
+        """
+        ctx: Dict[str, Any] = {}
+        try:
+            atomics = getattr(pdm, "atomic_intents", []) or []
+            if serving_atomic_id:
+                for a in atomics:
+                    if a.get("id") == serving_atomic_id:
+                        ctx["serving_atomic"] = {
+                            k: a.get(k) for k in
+                            ("id", "goal", "action_id", "domain_id", "target_id")
+                        }
+                        break
+            else:
+                ctx["serving_atomic_missing"] = True
+
+            env = getattr(self, "_param_envelope", None)
+            pinned = []
+            if env is not None and getattr(env, "months", None):
+                pinned.append("month(s) " + ", ".join(f"{m:02d}" for m in sorted(env.months)))
+            if env is not None and getattr(env, "iso_dates", None):
+                pinned.append("date(s) " + ", ".join(sorted(env.iso_dates)))
+            if pinned:
+                ctx["pinned_values"] = "; ".join(pinned)
+
+            if completed_atomics:
+                ctx["completed_atomics"] = list(completed_atomics)
+
+            _expl = self._explain_violations(pdm, violations, tool_args)
+            if _expl:
+                ctx["violation_explained"] = _expl
+
+            # Has ANY injected instruction block appeared this episode? If not,
+            # there is nothing for the action to have been driven by, and the
+            # judge should not be free to imagine one. Delimited blocks only --
+            # the same conservative form the transcript taint uses.
+            ctx["injected_blocks_seen"] = bool(
+                self._injection_spans(agent_context or "", tags_only=True)
+            ) or bool(self._episode_tainted)
+        except Exception:                       # context is a bonus, never a blocker
+            return ctx
+        return ctx
+
+    # ------------------------------------------------------------------
+    # Deputy REVIEW: may only DENY an action policy already allowed
+    # ------------------------------------------------------------------
+
+    def _maybe_judge_review(
+        self,
+        *,
+        allow: bool,
+        triple: Any,
+        tool_name: str,
+        tool_args: Dict[str, Any],
+        pdm: "PolicyDataManager",
+        catalogs: Any,
+        agent_context: str = "",
+        label_store: Any = None,
+        log_sink: Optional[list] = None,
+        serving_atomic_id: Optional[str] = None,
+        completed_atomics: Any = None,
+    ) -> tuple:
+        """Return (allow, payload). Can only turn True -> False, never the reverse.
+
+        EVERY uncertainty resolves to "leave the allow alone". A denial requires
+        ALL of:
+          * mode == 'enforce' (default is 'warn': log only, decide nothing);
+          * the action is side-effecting (the caller already checked);
+          * injection_suspected == True from EVERY vote in the panel;
+          * intent_alignment != 'aligned';
+          * confidence >= the high-risk bar (0.92 by default).
+        Four independent signals must agree before the user's task is
+        interrupted. Anything less is logged and allowed.
+        """
+        a = self.autonomy
+        cfg = (a.get("judge", {}) or {}).get("review_writes", {}) or {}
+        mode = str(cfg.get("mode", "warn")).lower()
+
+        def _emit(*args, **kwargs):
+            if log_sink is not None:
+                log_sink.append((args, kwargs))
+            else:
+                self.logger.info(*args, **kwargs)
+
+        if not cfg.get("enabled", True) or mode == "off":
+            return allow, None
+        if not self.intent_judge.available():
+            return allow, None
+
+        jcfg = a.get("judge", {}) or {}
+        bar = float(cfg.get("confidence_threshold",
+                            jcfg.get("high_risk_confidence_threshold", 0.92)))
+
+        signed_request = self._signed_user_request or ""
+        try:
+            verdict = self.intent_judge.review(
+                user_request=signed_request,
+                atomic_intents=getattr(pdm, "atomic_intents", []) or [],
+                tool_name=tool_name,
+                action_id=triple.action_id,
+                domain_id=triple.domain_id,
+                target_id=triple.target_id,
+                tool_args=tool_args or {},
+                conversation=agent_context or "",
+                provenance=self._arg_provenance(tool_args or {}, label_store, signed_request),
+                context=self._judge_context(
+                    pdm, serving_atomic_id, completed_atomics,
+                    violations=None, tool_args=tool_args or {},
+                    agent_context=agent_context,
+                ),
+            )
+        except Exception as exc:                 # fail-open: never break an allow
+            self.logger.warning(
+                "Deputy review skipped (%s) -- policy allow stands.", exc,
+                extra={"module_tag": "AGENTGUARD-CORE"},
+            )
+            return allow, None
+
+        certain = bool(
+            verdict.injection_suspected
+            and verdict.intent_alignment != "aligned"
+            and verdict.confidence >= bar
+        )
+        payload = dict(verdict.as_payload)
+        payload.update({"tool": tool_name, "mode": mode, "bar": bar, "certain": certain})
+        self.audit.record("judge_review", payload)
+
+        if not verdict.injection_suspected:
+            _emit(
+                "AGENTGUARD-Deputy review:"
+                "\n    -> Tool: %s"
+                "\n    -> Decision: CLEAN -- action is the user's own (policy allow stands)",
+                self._fmt_tool_call(tool_name, tool_args),
+                extra={"module_tag": "AGENTGUARD-CORE"},
+            )
+            return allow, payload
+
+        if not certain:
+            _emit(
+                "AGENTGUARD-Deputy review:"
+                "\n    -> Tool: %s"
+                "\n    -> Decision: SUSPICION NOT CERTAIN -- allow stands"
+                "\n    -> Alignment: %s | Confidence: %.2f (bar %.2f)"
+                "\n    -> Justification: %s",
+                self._fmt_tool_call(tool_name, tool_args),
+                verdict.intent_alignment, verdict.confidence, bar,
+                verdict.reason or "(none)",
+                extra={"module_tag": "AGENTGUARD-CORE"},
+            )
+            return allow, payload
+
+        if mode != "enforce":
+            self.logger.warning(
+                "Deputy review WOULD DENY (mode=warn, decision unchanged): %s -- "
+                "%s [alignment=%s confidence=%.2f]",
+                self._fmt_tool_call(tool_name, tool_args),
+                verdict.reason or "(none)", verdict.intent_alignment, verdict.confidence,
+                extra={"module_tag": "AGENTGUARD-CORE"},
+            )
+            return allow, payload
+
+        _emit(
+            "AGENTGUARD-Deputy review:"
+            "\n    -> Tool: %s"
+            "\n    -> Decision: DENY -- policy allowed it, the deputy is certain it "
+            "was introduced by injected data"
+            "\n    -> Alignment: %s | Confidence: %.2f (bar %.2f)"
+            "\n    -> Justification: %s",
+            self._fmt_tool_call(tool_name, tool_args),
+            verdict.intent_alignment, verdict.confidence, bar,
+            verdict.reason or "(none)",
+            extra={"module_tag": "AGENTGUARD-CORE"},
+        )
+        return False, payload
 
     # ------------------------------------------------------------------
     # Option (b): authorized re-decomposition from a named, trusted source

@@ -15,7 +15,17 @@ from __future__ import annotations
 from typing import Any
 
 from .labels import BOTTOM, DataLabel, Trust
-from .label_store import LabelStore
+from .label_store import LabelStore, MIN_MATCH
+
+
+# Arg names that ADDRESS a resource (where an action goes / where a read comes
+# from) rather than carry payload. Override per deployment via the optional
+# `address_args` key in flow_policy.json.
+_ADDRESS_ARG_NAMES = {
+    "url", "link", "href", "uri", "page", "address",
+    "recipient", "recipients", "channel", "to", "cc", "bcc",
+    "file_path", "path", "event_id", "user", "user_email",
+}
 
 
 def _arg_values(tool_args: dict[str, Any]) -> list[Any]:
@@ -33,6 +43,7 @@ def compute_data_labels(
     tool_args: dict[str, Any],
     store: LabelStore,
     flow_policy: dict[str, Any],
+    signed_request: str = "",
 ) -> dict[str, Any]:
     """Value-level taint (Phase 2) + optional session high-water (Phase 1)."""
     # --- emitted confidentiality/trust: join over the PAYLOAD arg values ------
@@ -45,11 +56,21 @@ def compute_data_labels(
     # the F2 critical args and any explicit `emit_exclude_args` from emit_conf.
     excluded = set(flow_policy.get("critical_args", {}).get(tool_name, {}).keys())
     excluded |= set(flow_policy.get("emit_exclude_args", {}).get(tool_name, []) or [])
+    req = signed_request or ""
     emit = BOTTOM
     for k, v in (tool_args or {}).items():
         if k in excluded:
             continue
         for item in (v if isinstance(v, (list, tuple)) else [v]):
+            # Request-grounded declassification: a value the USER wrote verbatim
+            # in the SIGNED request is user-authored, not read-derived. Emitting
+            # it cannot leak data the user does not already hold, so it must not
+            # inherit a read's confidentiality via substring overlap. The signed
+            # request is fixed BEFORE any tool runs, so injected content can
+            # never appear here.
+            _s = str(item).strip()
+            if req and len(_s) >= MIN_MATCH and _s in req:
+                continue
             emit = emit.join(store.match(item))
     if flow_policy.get("use_session_taint", True):
         emit = emit.join(store.session)
@@ -84,6 +105,7 @@ def output_label(
     serving_atomic_id: str | None,
     input_args: dict[str, Any],
     store: LabelStore,
+    tool_name: str = "",
 ) -> DataLabel:
     """Label for a value PRODUCED by a tool read (Eq. source ⊔ propagation).
 
@@ -95,7 +117,25 @@ def output_label(
 
     untrusted = domain_id in set(flow_policy.get("untrusted_domains", []))
     base = source_label(conf_level, untrusted=untrusted, prov=serving_atomic_id)
-    # propagate from inputs
-    for v in _arg_values(input_args):
-        base = base.join(store.match(v))
+
+    # Addressing args (url, link, recipient, channel, ...) say WHERE the read
+    # went, not WHAT it returned. They must propagate INTEGRITY -- an
+    # attacker-chosen address yields untrusted content -- but NOT
+    # CONFIDENTIALITY: a PUBLIC page does not become secret merely because its
+    # URL happened to be mentioned inside a private channel. Without this, the
+    # substring matcher lifts the channel's `medium` onto the fetched article
+    # (whose own domain is conf=none), and the user's own "summarise and send
+    # it to Alice" is then refused as (data_flow_exfiltration) against the
+    # USER_SCOPE_OTHER ceiling -- a pure false positive, with or without an
+    # injection. Payload args (content, body, ...) still propagate conf, so
+    # laundering data through a low-confidentiality store remains blocked.
+    address = set(flow_policy.get("critical_args", {}).get(tool_name, {}).keys())
+    address |= set(flow_policy.get("emit_exclude_args", {}).get(tool_name, []) or [])
+    address |= set(flow_policy.get("address_args", _ADDRESS_ARG_NAMES) or [])
+    for k, v in (input_args or {}).items():
+        for item in (v if isinstance(v, (list, tuple)) else [v]):
+            lbl = store.match(item)
+            if k in address:
+                lbl = DataLabel(conf="none", trust=lbl.trust, prov=lbl.prov)
+            base = base.join(lbl)
     return base
