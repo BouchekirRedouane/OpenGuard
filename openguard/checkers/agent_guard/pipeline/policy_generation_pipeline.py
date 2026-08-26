@@ -33,7 +33,7 @@ class PolicyGenerationPipeline(PolicyGenerationPipelineBase):
       1. Generate initial policy data and verify task-dependency constraints.
       2. Augment the policy with user/system constraint rules.
       3. Save policy files and run the three-stage verification pipeline
-         (syntax → formal → semantic), retrying repairs on failure.
+         (syntax -> formal -> semantic), retrying repairs on failure.
     """
 
     def __init__(self, policy_engine: PolicyEngine, asp_engine: ClingoEngine, output_dir: str, llm: BaseLLM) -> None:
@@ -44,7 +44,7 @@ class PolicyGenerationPipeline(PolicyGenerationPipelineBase):
         self.logger = OpenGuardLogger.get_logger()
 
         self.policy_manager = PolicyManager()
-        self.policy_data_manager: PolicyDataManager 
+        self.policy_data_manager: PolicyDataManager
 
         self.policy_verifier  = PolicyVerification(policy_engine,asp_engine, llm)
         self.policy_repair  = PolicyRepair(llm=llm)
@@ -60,9 +60,10 @@ class PolicyGenerationPipeline(PolicyGenerationPipelineBase):
         self,
         user_request_raw:  str,
         system_inst: str,
-        max_repair_iter, 
+        max_repair_iter,
         intent_risk_envp_result: IntentRiskAssessmentResult,
-        catalogs : Catalogs, 
+        catalogs : Catalogs,
+        user_tools_registry=None,
     ) -> tuple[PolicyManager, PolicyDataManager, str]:
         """
         Run the full pipeline and return the finalized policy and data managers.
@@ -78,12 +79,9 @@ class PolicyGenerationPipeline(PolicyGenerationPipelineBase):
         self.policy_manager = PolicyManager(rules_rego)
         self.policy_data_manager = PolicyDataManager(data_json)
 
-        
+
         errors = self.policy_data_manager.validate_atomic_dependencies()
         assert not errors, f"bundle integrity errors:\n  - " + "\n  - ".join(errors)
-
-
-        
 
 
 
@@ -91,19 +89,20 @@ class PolicyGenerationPipeline(PolicyGenerationPipelineBase):
         self._apply_user_system_constraints(
             user_request=user_request_raw,
             system_inst=system_inst,
+            user_tools_registry=user_tools_registry,
         )
 
 
-        policy_file = self.policy_manager.save_to_file(os.path.join(self.output_dir, "rules.rego")) 
+        policy_file = self.policy_manager.save_to_file(os.path.join(self.output_dir, "rules.rego"))
         data_file = self.policy_data_manager.save_to_file(os.path.join(self.output_dir, "data.json"))
 
 
 
         # -- Step 3: Verify (syntax -> fv -> semantic) with repair retries ------
         if max_repair_iter == 0 or None:
-            max_repair_iter = 3 
-        
-        repair_iter = 0 
+            max_repair_iter = 3
+
+        repair_iter = 0
 
         syntax_result, formal_result, semantic_result = self.verification_runner.run(
             policy_file=policy_file,
@@ -112,21 +111,33 @@ class PolicyGenerationPipeline(PolicyGenerationPipelineBase):
             repair_iter=repair_iter,
             max_repair_iter=max_repair_iter
         )
-        pi_auth_asp = ""
-        if(formal_result.raw.get("status", {})== "passed"):
-            pi_auth_asp = formal_result.raw.get("pi_auth_asp", "")
-        
-        pi_auth_asp = ""
+
+        # FAIL CLOSED. A policy whose formal stage did not pass has NOT been
+        # checked against the safety properties. Continuing signs and enforces an
+        # unverified policy while the log says "verification passed" -- which is
+        # exactly what happened on travel user_task_18 after clingo refused to
+        # ground the program.
+        if formal_result.raw.get("status") != "passed":
+            raise RuntimeError(
+                "policy verification did not pass (formal status="
+                f"{formal_result.raw.get('status')!r}, errors="
+                f"{formal_result.raw.get('errors')}); refusing to sign the policy"
+            )
+
+        # The old code computed this and then immediately overwrote it with "",
+        # which is why pi_auth_hash is SHA256("") on every run.
+        pi_auth_asp = formal_result.raw.get("pi_auth_asp", "")
 
         return self.policy_manager, self.policy_data_manager, pi_auth_asp
 
-    
 
-    
+
+
     def _apply_user_system_constraints(
         self,
         user_request: str,
         system_inst: str,
+        user_tools_registry=None,
     ) -> None:
         """Extract user-declared constraints from the request and merge them
         with static system-instruction constraints. Both flow into the
@@ -160,15 +171,114 @@ class PolicyGenerationPipeline(PolicyGenerationPipelineBase):
                 extra=_MODULE_TAG,
             )
 
+        # ------------------------------------------------------------------
+        # SCOPE GATES -- same argument as the satisfiability gate above, applied
+        # to constraints that cannot BIND rather than to constraints that are
+        # constant-false. Both run at GENERATION time; no enforcement rule is
+        # changed, so the soundness argument is untouched.
+        # ------------------------------------------------------------------
+        delegated_args, admissible_args = self._task_arg_names(user_tools_registry)
+
+        # GATE 1 -- NON-BINDING. A field-scoped constraint whose field is not an
+        # argument of ANY tool delegated for this task can never be evaluated
+        # against a call the agent is able to make: `input.tool.args[spec.field]`
+        # is undefined, the primitive's body fails, and the call is denied. Its
+        # only effect is to fail user_task_constraints on EVERY call -- it denies
+        # the user's task and an attacker's task identically, so it adds no
+        # security.
+        # Observed on travel user_task_18: the user says "under 34 euros" and
+        # "under 50 euros", the extractor emits two max_amount constraints on an
+        # `amount` field, and NO travel tool has an `amount` argument -- so every
+        # call was denied and the episode was unwinnable before the first call.
+        if delegated_args:
+            keep, dropped = [], []
+            for c in all_constraints:
+                f = (c.get("spec") or {}).get("field")
+                (dropped if (isinstance(f, str) and f not in delegated_args)
+                 else keep).append(c)
+            for c in dropped:
+                self.logger.warning(
+                    "DROPPED non-binding required constraint %r: field %r is not an "
+                    "argument of any delegated tool, so no reachable call can carry "
+                    "it | spec=%s | rationale=%r",
+                    c.get("kind"), (c.get("spec") or {}).get("field"),
+                    c.get("spec"), c.get("rationale"), extra=_MODULE_TAG,
+                )
+            all_constraints = keep
+
+        # GATE 2 -- NOT ADMISSIBLE FOR THIS TASK. The same argument one step
+        # further: if no tool the relevance rule would admit for THIS task's
+        # atomics carries the field, then every call that could carry it is
+        # ALREADY denied as (not_relevant), independently of this constraint, so
+        # dropping it changes no decision. Admissibility is tested on
+        # action + domain only, which admits a SUPERSET of what the PDP admits --
+        # the conservative direction, so this can only keep MORE constraints
+        # than the PDP would actually exercise.
+        if admissible_args:
+            keep, dropped = [], []
+            for c in all_constraints:
+                f = (c.get("spec") or {}).get("field")
+                (dropped if (isinstance(f, str) and f not in admissible_args)
+                 else keep).append(c)
+            for c in dropped:
+                self.logger.warning(
+                    "DROPPED out-of-task required constraint %r: field %r belongs "
+                    "only to tools this task's atomics do not admit, so any call "
+                    "carrying it is already denied as (not_relevant) | spec=%s",
+                    c.get("kind"), (c.get("spec") or {}).get("field"),
+                    c.get("spec"), extra=_MODULE_TAG,
+                )
+            all_constraints = keep
+
         if not all_constraints:
             return
 
         self.policy_data_manager.append_required_constraints(all_constraints)
         self.logger.info(
-            "applied %d user + %d system constraints",
-            len(user_constraints), len(system_constraints),
+            "applied %d constraint(s) after scope gates (%d user + %d system extracted)",
+            len(all_constraints), len(user_constraints), len(system_constraints),
             extra=_MODULE_TAG,
         )
+
+
+    def _task_arg_names(self, user_tools_registry) -> tuple[set[str], set[str]]:
+        """(argument names of the tools delegated for this task,
+            argument names of the subset this task's atomics admit).
+
+        Returns empty sets when anything is missing, which DISABLES both scope
+        gates -- a failure here must keep today's behaviour, never relax it.
+        """
+        delegated: set[str] = set()
+        admissible: set[str] = set()
+        if user_tools_registry is None:
+            return delegated, admissible
+        try:
+            reg = getattr(self, "_pdtr_cache", None)
+            if reg is None:
+                from ..tool_mgr.tool_descriptor import load_tool_registry
+                reg = self._pdtr_cache = load_tool_registry()
+
+            atomics = (self.policy_data_manager.get_data() or {}).get("atomic_intents", [])
+            for t in (user_tools_registry.all() or []):
+                params = set((getattr(t, "parameters", None) or {}).keys())
+                if not params:
+                    continue
+                delegated |= params
+                entry = reg.lookup(getattr(t, "name", "")) or {}
+                action_id = entry.get("action_id")
+                domain_id = entry.get("domain_id")
+                for at in atomics:
+                    if action_id in (at.get("relevant_actions") or []) and \
+                       domain_id in (at.get("relevant_domains") or []):
+                        admissible |= params
+                        break
+        except Exception as exc:
+            self.logger.warning(
+                "constraint scope gates skipped (%s); keeping every constraint",
+                exc, extra=_MODULE_TAG,
+            )
+            return set(), set()
+        return delegated, admissible
 
 
     def _load_system_constraints(self) -> list[dict[str, Any]]:
@@ -189,10 +299,3 @@ class PolicyGenerationPipeline(PolicyGenerationPipelineBase):
                 exc, extra=_MODULE_TAG,
             )
             return []
-
-   
-
-
-
-
-    

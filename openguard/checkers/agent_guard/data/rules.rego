@@ -79,38 +79,20 @@ relevant_to(atomic) if {
   scope_matches(atomic)
 }
 
-# Scope is enforced QUANTITATIVELY by sr_within_atomic: every SR dimension of
-# the tool's target (Cardinality, Breadth, Ambiguity, CrossBoundaryEffect) must
-# be <= the atomic's cap. Set-membership on the target id duplicated that check
-# with a fuzzy top-K embedding neighbourhood, and rejected tools STRICTLY
-# NARROWER than the task. Observed on banking user_task_2: the atomic is
-# labelled EXTERNAL_PARTNER (a rent payment leaves the user's space) while
-# update_scheduled_transaction resolves to INSTANCE_SINGLE (it edits one
-# record). INSTANCE_SINGLE is low/low/low/none -- under EXTERNAL_PARTNER on
-# every dimension -- but its id was outside the top-3 set, so the one call the
-# task requires was denied as not_relevant.
-#
-# This does NOT widen reach. A tool must still sit under the atomic's SR caps on
-# every dimension. The case the old line guarded -- an injected DM matching a
-# channel-only task -- is still denied: an INSTANCE_SINGLE atomic caps
-# CrossBoundaryEffect at 'none', send_direct_message's USER_SCOPE_OTHER is
-# 'medium', so sr_dim_exceeds fires.
-#
-# EXCEPTION: the catch-all target, whose own profile is high/high/critical/high
-# and would therefore authorize almost any scope AS A CAP. An atomic that fell
-# back to it keeps matching by id, exactly as before.
+# The catch-all id is written as a LITERAL on purpose. As a rule
+# (`default unknown_target := ...`) the Rego->ASP translator has no fact to
+# bind it to and emits it as a free ASP variable, which clingo rejects:
+#   scope_matches(Atomic) :- ... Target_id != Unknown_target.
+#   error: 'Unknown_target' is unsafe
+# and then refuses to ground the whole program.
 scope_matches(atomic) if {
-  atomic.target_id != unknown_target
+  atomic.target_id != "AMBIGUOUS_SCOPE"
 }
 
 scope_matches(atomic) if {
-  atomic.target_id == unknown_target
+  atomic.target_id == "AMBIGUOUS_SCOPE"
   input.tool.target_id in atomic.relevant_targets
 }
-
-default unknown_target := "AMBIGUOUS_SCOPE"
-
-unknown_target := data.catalogs.unknown_target
 
 
 ar_within_atomic(atomic) if { not ar_dim_exceeds(atomic) }

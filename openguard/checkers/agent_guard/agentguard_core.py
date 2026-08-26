@@ -647,8 +647,11 @@ class AgentGuard:
                 max_repair_iter=3,
                 intent_risk_envp_result= intent_risk_envp_result,   
                 catalogs=self.intent_risk_env_pipeline.catalogs,
+                user_tools_registry=user_tools_registry,
             )
         )
+
+
 
         # --- Argument grounding (data-dependency integrity) ---
         # For each sensitive user tool, allow critical-arg values only if they
@@ -2523,7 +2526,9 @@ class AgentGuard:
             max_repair_iter=1,
             intent_risk_envp_result=res,
             catalogs=self.intent_risk_env_pipeline.catalogs,
+            user_tools_registry=user_tools_registry,
         )
+
         data = data_mgr.get_data()
         return data.get("atomic_intents", []), data.get("effective_asr", {})
 

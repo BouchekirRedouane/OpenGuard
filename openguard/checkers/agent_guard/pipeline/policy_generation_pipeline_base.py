@@ -19,6 +19,13 @@ class PolicyGenerationPipelineBase(ABC):
         max_repair_iter: int,
         intent_risk_envp_result : IntentRiskAssessmentResult,   
         catalogs : Catalogs, 
+        user_tools_registry=None,
     ) -> Tuple[PolicyManager, PolicyDataManager, str]:
-        """Full pipeline orchestration method."""
+        """Full pipeline orchestration method.
+
+        `user_tools_registry` carries the tools delegated for THIS task. It is
+        optional: when it is None the constraint scope gates are disabled and
+        the pipeline behaves exactly as before.
+        """
         pass
+

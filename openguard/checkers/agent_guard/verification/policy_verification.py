@@ -34,7 +34,12 @@ class VerificationResult:
 
     @property
     def passed(self) -> bool:
-        return self.status != "failed"
+        # Only an explicit "passed" is a pass. The clingo grounding failure sets
+        # status="error", and "error" != "failed", so this used to return True:
+        # the stage never entered the repair loop and the run logged
+        # "Policy verification passed" over an errored formal stage.
+        return self.status == "passed"
+
 
 
 def _log_failure(result: VerificationResult, attempt: int, max_attempts: int) -> None:
