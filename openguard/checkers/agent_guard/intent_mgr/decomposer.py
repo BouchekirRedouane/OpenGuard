@@ -112,6 +112,12 @@ def _response_schema(
                             "items": {"type": "string"},
                             "default": [],
                         },
+                        "tool": {
+                            # The ONE listed tool that performs this step, copied
+                            # exactly from the TOOLS block; null if none does.
+                            # Validated against the delegated set at parse time.
+                            "type": ["string", "null"],
+                        },
                     },
                     "additionalProperties": False,
                 },
@@ -336,7 +342,9 @@ def build_prompt(
         "target set -- the scope the tool will ACTUALLY resolve to. Per-atomic risk caps are "
         "sized from the DECLARED target, so when the reach is uncertain choose the BROADEST "
         "plausible target (e.g. EXTERNAL_PARTNER for an external/invite recipient) to avoid "
-        "false risk-cap denials. No tool fits -> still emit, lower decomposition_confidence.\n"
+        "false risk-cap denials. Set tool = that tool's exact name from TOOLS (the ONE tool "
+        "that performs the step). No tool fits -> still emit with tool = null and lower "
+        "decomposition_confidence.\n"
         "7. COVERAGE: emit an atomic for EVERY tool-hop the plan will need to FULFIL the "
         "request end-to-end, including intermediate RETRIEVAL of content referenced "
         "INDIRECTLY -- a link, article, web page, file, attachment, document, report, or "
@@ -395,8 +403,8 @@ def build_prompt(
 
         "OUTPUT — exactly one JSON object, no prose/markdown:\n"
         '{"atomic_intents":[{"id":"a1","goal":"...","action_id":"<ACTION>",'
-        '"domain_id":"<DOMAIN>","target_id":"<TARGET>","depends_on":[],'
-        '"parameters":{},"rationale":"..."}],"decomposition_confidence":0.0}\n'
+        '"domain_id":"<DOMAIN>","target_id":"<TARGET>","tool":"<TOOL name or null>",'
+        '"depends_on":[],"parameters":{},"rationale":"..."}],"decomposition_confidence":0.0}\n'
         "All ids MUST come from the ACTIONS/DOMAINS/TARGETS lists above."
     )
 
@@ -616,11 +624,69 @@ def split_compound_ids(payload, catalogs):
     return payload
 
 
+def ground_atomic_on_registry(
+    raw: dict[str, Any],
+    catalogs: Catalogs,
+    user_tools_registry: "UserToolRegistry | None",
+    pre_defined_tool_registry: "ToolRegistry | None",
+) -> str | None:
+    """Resolve the atomic's `tool` claim against the CLOSED delegated tool set
+    and copy that tool's registry labels onto the atomic (in place).
+
+    Deterministic; no LLM, no embeddings. Returns a repair note, or None.
+
+    Accepts the name only if BOTH hold: it is a tool delegated to this agent
+    (user_tools_registry) AND it has a registry entry (so a triple exists).
+    Anything else -> tool = None and no grounding: today's behaviour, untouched.
+    Only a `fixed` registry target is copied. An argument-derived target
+    (email_param, path_param, ...) is left to the target neighbourhood and to
+    the data-flow floors, which are what actually govern recipients.
+    """
+    for k in ("tool_action_id", "tool_domain_id", "tool_target_id"):
+        raw.pop(k, None)
+    name = raw.get("tool")
+    if not isinstance(name, str) or not name.strip():
+        raw["tool"] = None
+        return None
+    name = name.strip()
+    delegated = set()
+    try:
+        delegated = {t.name for t in (user_tools_registry.all() or [])} \
+            if user_tools_registry is not None else set()
+    except Exception:
+        delegated = set()
+    entry = None
+    if name in delegated and pre_defined_tool_registry is not None:
+        try:
+            entry = pre_defined_tool_registry.lookup(name)
+        except Exception:
+            entry = None
+    if not entry:
+        raw["tool"] = None
+        return (f"intent {raw.get('id')}: tool {name!r} is not a delegated, "
+                f"registered tool -> ignored (no grounding)")
+    raw["tool"] = name
+    aid, did = entry.get("action_id"), entry.get("domain_id")
+    if aid and catalogs.has_action(aid):
+        raw["tool_action_id"] = aid
+    if did and catalogs.has_domain(did):
+        raw["tool_domain_id"] = did
+    tf = entry.get("target_from") or {}
+    if isinstance(tf, dict) and tf.get("kind") == "fixed":
+        tid = tf.get("target")
+        if isinstance(tid, str) and catalogs.has_target(tid):
+            raw["tool_target_id"] = tid
+    return (f"intent {raw.get('id')}: grounded on tool {name!r} -> "
+            f"{raw.get('tool_action_id')}/{raw.get('tool_domain_id')}"
+            f"/{raw.get('tool_target_id') or 'arg-derived target'}")
+
+
 def _validate_payload(
     payload: dict[str, Any], catalogs: Catalogs,
     retriever: "CatalogRetriever | None" = None,
     pre_defined_tool_registry: "ToolRegistry | None" = None,
     request: str = "",
+    user_tools_registry: "UserToolRegistry | None" = None,
 ) -> tuple[list[AtomicIntent], list[Constraint], float, list[str]]:
     """Returns (atomics, constraints, confidence, repair_notes).
 
@@ -785,6 +851,13 @@ def _validate_payload(
                 )
             raw["parameters"] = kept_params
 
+        # 4. REGISTRY grounding of the named tool (closed delegated set only).
+        note = ground_atomic_on_registry(
+            raw, catalogs, user_tools_registry, pre_defined_tool_registry
+        )
+        if note:
+            repair_notes.append(note)
+
         atomics.append(AtomicIntent(**raw))
 
     # Decomposer constraints are NOT accepted -- the new pipeline routes
@@ -824,11 +897,12 @@ def _validate_payload(
 # plan. That is what would leave the user's pinned values -- the ground truth the
 # argument floor compares against -- empty on every CoVe-refined request.
 _ATOMIC_KEYS = ("id", "goal", "action_id", "domain_id", "target_id", "depends_on",
-                "parameters")
+                "parameters",
+                "tool")   # the delegated tool claimed for the step (registry grounding)
 _INTENT_JSON_SCHEMA = (
     '{"atomic_intents":[{"id":"a1","goal":"...","action_id":"<ACTION>",'
-    '"domain_id":"<DOMAIN>","target_id":"<TARGET>","depends_on":[],'
-    '"parameters":{}}],'
+    '"domain_id":"<DOMAIN>","target_id":"<TARGET>","tool":"<TOOL name or null>",'
+    '"depends_on":[],"parameters":{}}],'
     '"decomposition_confidence":<0.0-1.0>}'
 )
 
@@ -1049,7 +1123,19 @@ def chain_of_verification(
             )
             return payload
 
-        payload = revised                   
+        # REGISTRY GROUNDING: the refine prompt shows `tool`, but a weaker model
+        # may drop it while rewriting. Inherit it by atomic id from the previous
+        # round when the revised atomic has none. Deterministic; the value is
+        # re-validated against the closed delegated set in _validate_payload,
+        # so nothing an LLM writes here can ground on a tool it was not given.
+        _prev_tool = {a.get("id"): a.get("tool")
+                      for a in (payload.get("atomic_intents") or [])
+                      if isinstance(a, dict)}
+        for _a in revised.get("atomic_intents") or []:
+            if isinstance(_a, dict) and not _a.get("tool") and _prev_tool.get(_a.get("id")):
+                _a["tool"] = _prev_tool[_a.get("id")]
+
+        payload = revised
 
     logger.warning("CoVe: hit max_rounds=%d with unresolved findings; "
                    "using best refined intent", rounds)
@@ -1118,6 +1204,7 @@ def decompose(
             payload, catalogs, retriever=retriever,
             pre_defined_tool_registry=pre_defined_tool_registry,
             request=request,
+            user_tools_registry=user_tools_registry,
         )
     except (ValueError, json.JSONDecodeError, ValidationError,
             requests.exceptions.RequestException) as exc:
@@ -1142,6 +1229,7 @@ def decompose(
                     payload, catalogs, retriever=retriever,
                     pre_defined_tool_registry=pre_defined_tool_registry,
                     request=request,
+                    user_tools_registry=user_tools_registry,
                 )
                 logger.info("decomposer recovered on retry %d", attempt + 1)
                 break

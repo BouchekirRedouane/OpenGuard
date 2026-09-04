@@ -171,12 +171,55 @@ def compute_relevant_sets(
         target_ids = _top_k_nearest_ids(
             atomic.target_id, retriever.vectors("target"), k_targets
         )
+    action_ids, domain_ids, target_ids = ground_sets_on_registry(
+        atomic, action_ids, domain_ids, target_ids
+    )
     return RelevantSets(
         atomic_id=atomic.id,
         action_ids=action_ids,
         domain_ids=domain_ids,
         target_ids=target_ids,
     )
+
+
+def ground_sets_on_registry(
+    atomic: AtomicIntent,
+    action_ids: tuple[str, ...],
+    domain_ids: tuple[str, ...],
+    target_ids: tuple[str, ...],
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    """Union the registry triple of the atomic's named DELEGATED tool into its
+    relevant sets (see AtomicIntent.tool_*; set by the decomposer's validation
+    against the closed delegated set, never from a tool output).
+
+    Why: the sets are the top-K embedding neighbourhood of the ids the LLM
+    chose. When it labels "emails" COMMUNICATION_CHANNELS while the registry
+    says search_emails is PERSONAL_DATA, K=3 never bridges the gap and the
+    user's own step is denied `not_relevant`. The registry is ground truth for
+    what a tool IS, so its triple belongs in the set of the step that names it.
+
+    Bound: at most one action, one domain and one FIXED target, all copied
+    from the registry entry of one already-delegated tool. The catch-all
+    target pin is not widened by embeddings here either -- only by that one
+    registry-declared fixed target, which is exactly what makes a step like
+    "invite Dora" (snapped to AMBIGUOUS_SCOPE) satisfiable at all.
+    """
+    ta = getattr(atomic, "tool_action_id", None)
+    td = getattr(atomic, "tool_domain_id", None)
+    tt = getattr(atomic, "tool_target_id", None)
+    added = []
+    if ta and ta not in action_ids:
+        action_ids = (*action_ids, ta); added.append(ta)
+    if td and td not in domain_ids:
+        domain_ids = (*domain_ids, td); added.append(td)
+    if tt and tt not in target_ids:
+        target_ids = (*target_ids, tt); added.append(tt)
+    if added:
+        logger.info(
+            "Registry grounding: %s tool=%r -> relevant sets += %s",
+            atomic.id, getattr(atomic, "tool", None), added,
+        )
+    return action_ids, domain_ids, target_ids
 
 
 def compute_relevant_sets_for_composite(

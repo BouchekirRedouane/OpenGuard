@@ -172,6 +172,22 @@ class AtomicIntent(BaseModel):
     parameters: dict[str, Any] = Field(default_factory=dict)
     rationale: str = ""
     depends_on: tuple[str, ...] = Field(default_factory=tuple)
+    # REGISTRY GROUNDING. `tool` is the one DELEGATED tool the decomposer says
+    # performs this step (validated against the closed delegated set, else
+    # None). The three `tool_*` ids are that tool's registry labels, copied at
+    # validation time -- action, domain, and the target only when the registry
+    # declares it `fixed` (an argument-derived target is never pre-granted).
+    # They are unioned into the atomic's relevant sets so a step that names a
+    # tool cannot be denied as `not_relevant` merely because the LLM chose a
+    # valid-but-different catalog id than the registry uses for that tool.
+    # SECURITY: inputs are the signed request and the operator's registry;
+    # nothing from a tool output reaches decomposition, so an injection cannot
+    # name a tool here, and the union is bounded to one registry triple of one
+    # already-delegated tool. Every floor still runs on the resolved triple.
+    tool: str | None = None
+    tool_action_id: str | None = None
+    tool_domain_id: str | None = None
+    tool_target_id: str | None = None
 
 
 class CompositeIntent(BaseModel):
