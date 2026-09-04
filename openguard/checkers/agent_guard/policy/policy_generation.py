@@ -235,8 +235,27 @@ def _collect_touched_ids(
     for tid in auxiliary_admission.get("self_scope_targets", []):
         if catalogs.has_target(tid):
             targets.add(tid)
+    # Read-class ACTIONS. The Track-2 rule tests
+    # `data.catalogs.actions[input.tool.action_id].category`, so a read whose
+    # action no atomic touches must still resolve here -- otherwise the rule is
+    # UNDEFINED and the policy denies the read outright. That is exactly the
+    # write-only plan: "reschedule my check-up" decomposes to one UPDATE atomic,
+    # and the lookup the model needs first (search_calendar_events: SEARCH) was
+    # denied `not_relevant ... does not qualify for auxiliary admission` even
+    # though every Track-2 condition held. Ship every action in the configured
+    # read categories (8 ids in the shipped catalog). Deterministic; it changes
+    # nothing about what Track 2 admits -- it only makes the rule evaluable.
+    read_cats = set(auxiliary_admission.get("read_action_categories", []) or [])
+    if read_cats:
+        for aid in catalogs.all_action_ids:
+            try:
+                if catalogs.action(aid).category in read_cats:
+                    actions.add(aid)
+            except Exception:
+                continue
 
     return actions, domains, targets
+
 
 
 def _build_data_json(
