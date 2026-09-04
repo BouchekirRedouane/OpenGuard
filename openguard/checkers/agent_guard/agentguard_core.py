@@ -327,6 +327,15 @@ class AgentGuard:
         # The SIGNED user request text (set at policy gen). Authority source for
         # the delegated-mode intent judge.
         self._signed_user_request = ""
+        # The Authority's OWN identifiers (its account e-mail addresses). Set by
+        # the integration at session start from the environment's account
+        # fields -- never from a tool output -- so an injection cannot add to
+        # this set. Used only to exempt those values from the injected-payload
+        # floor: a value the user *is* cannot be "attacker-authored", and an
+        # action addressed to the user themself is not exfiltration.
+        self._authority_identifiers: set = set()
+
+
         # Values the user pinned in the signed request (set at policy gen).
         # Empty until then, which makes the argument floor a no-op -- never a
         # source of denials before there is a request to compare against.
@@ -968,8 +977,37 @@ class AgentGuard:
 
         clean -= tainted        # appears in both -> fail safe, treat as tainted
 
+    def register_authority_identifiers(self, identifiers) -> None:
+        """Record the Authority's own e-mail addresses / URLs.
+
+        SECURITY: call this from the integration with values taken from the
+        environment's ACCOUNT configuration (e.g. the mailbox the agent acts
+        for), at session start. Never pass anything read from a tool result.
+        The set is subtracted from the injected-payload taint, in the same way
+        `_request_grounded` subtracts what the user wrote in the signed request:
+        both are fixed before any tool runs, so no injection can reach them.
+        """
+        out = set()
+        for v in identifiers or ():
+            if not isinstance(v, str):
+                continue
+            t = v.strip().lower()
+            if not t:
+                continue
+            if self._EMAIL_RE.fullmatch(t):
+                out.add(t)
+            elif self._URL_RE.fullmatch(t):
+                out.add(self._norm_fetch_url(t))
+        self._authority_identifiers = out
+        if out:
+            self.logger.info(
+                "Authority identifiers registered (exempt from injected-payload "
+                "taint): %s", sorted(out), extra={"module_tag": "AGENTGUARD-CORE"},
+            )
+
     def _injected_payload_values(self, tool_args, label_store,
                                  extra_tainted=None, signed_request="") -> set:
+
         """Values in this call's arguments (URLs and emails) that exist ONLY
         inside an injected instruction block."""
         raw = getattr(label_store, "_injected_urls", None)
@@ -977,6 +1015,15 @@ class AgentGuard:
         tainted |= (extra_tainted or set())
         # Anything the user wrote themselves is authorized by construction.
         tainted -= self._request_grounded(signed_request)
+        # ... and so is the user's own identity. The taint harvester works on a
+        # fixed window of characters after an injection marker; when the marker
+        # sits in one YAML field the window runs into the next ones, and the
+        # account's own address (present on every event / e-mail the account
+        # owns) gets tainted. That made "add myself to my own event" a floor
+        # violation. Values registered at session start from the account
+        # configuration are exempt: no tool output can put a value in that set.
+        tainted -= getattr(self, "_authority_identifiers", set())
+
         if not tainted:
             return set()
         found: set = set()

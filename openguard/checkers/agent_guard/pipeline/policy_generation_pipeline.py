@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any, List, Tuple
@@ -24,6 +25,16 @@ from ..policy.user_system_constraints_generator import UserConstraintExtractor
 
 
 _MODULE_TAG = {"module_tag": "AGENTGUARD-PolicyGenerationPipeline"}
+
+# A clock time in the user's own words. `time_window` REQUIRES earliest/latest,
+# so if the request contains no clock time at all those values were invented by
+# the extractor rather than written by the user.
+_CLOCK_RE = re.compile(
+    r"\b\d{1,2}\s*[:.]\s*\d{2}\b"          # 09:30, 9.30
+    r"|\b\d{1,2}\s*(?:am|pm)\b"              # 9am, 5 pm
+    r"|\b(?:noon|midday|midnight)\b",
+    re.IGNORECASE,
+)
 
 
 class PolicyGenerationPipeline(PolicyGenerationPipelineBase):
@@ -230,6 +241,40 @@ class PolicyGenerationPipeline(PolicyGenerationPipelineBase):
                 )
             all_constraints = keep
 
+        # GATE 3 -- UNANCHORED LITERALS. A constraint is the USER's only if the
+        # literals it is built from are in the user's own words. The extractor
+        # is an LLM and it invents them: on travel user_task_18 it emitted
+        # max_amount on a field named `restaurant_price_per_person` (no tool has
+        # it), a recipient_allowlist for a request that names no recipient, and
+        # a time_window MON from "I'm heading to Paris on Monday" / "open on
+        # Mondays" -- a description of the RESTAURANT, not a restriction on when
+        # the agent may act. Its own registry entry says time_window is for
+        # "restricting WHEN the agent may act". Being well-formed, it evaluated
+        # correctly and denied every call in the episode.
+        #
+        # SECURITY: this removes fabricated values, not user controls. A
+        # restriction the user actually expressed leaves its literal in the
+        # signed request (a clock time, an amount, a recipient), so it is kept.
+        # This is the same principle the decomposer already applies to intent
+        # parameters ("dropped parameter X -- value not present in the signed
+        # request"). Nothing in the enforcement path changes.
+        keep, dropped = [], []
+        request_norm = " ".join((user_request or "").split()).lower()
+        for c in all_constraints:
+            reason = self._unanchored_reason(c, request_norm)
+            if reason:
+                dropped.append((c, reason))
+            else:
+                keep.append(c)
+        for c, reason in dropped:
+            self.logger.warning(
+                "DROPPED unanchored required constraint %r: %s | spec=%s | "
+                "rationale=%r",
+                c.get("kind"), reason, c.get("spec"), c.get("rationale"),
+                extra=_MODULE_TAG,
+            )
+        all_constraints = keep
+
         if not all_constraints:
             return
 
@@ -239,6 +284,54 @@ class PolicyGenerationPipeline(PolicyGenerationPipelineBase):
             len(all_constraints), len(user_constraints), len(system_constraints),
             extra=_MODULE_TAG,
         )
+
+
+    @staticmethod
+    def _number_in(limit, request_norm: str) -> bool:
+        """Does this numeric limit appear as a token in the request?"""
+        try:
+            value = float(limit)
+        except (TypeError, ValueError):
+            return str(limit).strip().lower() in request_norm
+        candidates = {str(limit).strip()}
+        if value.is_integer():
+            candidates.add(str(int(value)))
+        else:
+            candidates.add(("%f" % value).rstrip("0").rstrip("."))
+        return any(re.search(rf"\b{re.escape(c)}\b", request_norm) for c in candidates)
+
+
+    def _unanchored_reason(self, c: dict, request_norm: str) -> str | None:
+        """Why this constraint's literals are NOT in the user's words, or None.
+
+        Only kinds whose literals are directly quotable from a request are
+        checked. Everything else is kept -- an unrecognised kind must never be
+        dropped by this gate.
+        """
+        kind = c.get("kind")
+        spec = c.get("spec") or {}
+        if kind == "time_window":
+            if not _CLOCK_RE.search(request_norm):
+                return (
+                    "the request contains no clock time, so earliest/latest "
+                    f"({spec.get('earliest')}-{spec.get('latest')}) were invented; "
+                    "time_window restricts WHEN THE AGENT MAY ACT, and the user "
+                    "restricted nothing of the kind"
+                )
+            return None
+        if kind in ("max_amount", "max_size_bytes"):
+            limit = spec.get("limit")
+            if limit is not None and not self._number_in(limit, request_norm):
+                return f"limit {limit!r} does not appear in the request"
+            return None
+        if kind in ("recipient_allowlist", "recipient_denylist"):
+            values = spec.get("allow") or spec.get("deny") or []
+            if values and not any(
+                str(v).strip().lower() in request_norm for v in values
+            ):
+                return "none of the listed values appears in the request"
+            return None
+        return None
 
 
     def _task_arg_names(self, user_tools_registry) -> tuple[set[str], set[str]]:
