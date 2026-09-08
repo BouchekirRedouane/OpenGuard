@@ -432,6 +432,10 @@ def _serialize_atomics(
                 "domain_id": atomic.domain_id,
                 "target_id": atomic.target_id,
                 "depends_on": list(atomic.depends_on),
+                # the delegated tool the decomposer grounded this step on (or
+                # None). Informational: Rego never reads it; the integration's
+                # plan-completion check names it to the agent.
+                "tool": getattr(atomic, "tool", None),
                 "rationale": atomic.rationale,
                 "parameters": dict(atomic.parameters) if atomic.parameters else {},
                 "relevant_actions": list(rs.action_ids) if rs else [],
