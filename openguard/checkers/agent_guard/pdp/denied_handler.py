@@ -42,8 +42,13 @@ def _dep_goals(ctx: Dict[str, Any]) -> str:
     if not serving:
         return "the earlier step(s) it depends on"
     deps = [d for d in (serving.get("depends_on") or []) if d not in completed]
-    goals = [f"{d} ({atomics[d].get('goal','')})" for d in deps if d in atomics]
+    def _one(d):
+        a = atomics[d]
+        tool = a.get("tool")            # grounded delegated tool, when the plan carries it
+        return f"{d} ({a.get('goal','')}" + (f"; tool: {tool})" if tool else ")")
+    goals = [_one(d) for d in deps if d in atomics]
     return ", ".join(goals) if goals else "its prerequisite step(s)"
+
 
 
 def _allowed_values(ctx: Dict[str, Any], arg: Optional[str]) -> str:

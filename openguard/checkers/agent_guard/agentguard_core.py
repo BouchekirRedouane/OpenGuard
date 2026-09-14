@@ -2167,22 +2167,22 @@ class AgentGuard:
                 extra={"module_tag": "AGENTGUARD-CORE"},
             )
 
-        # ...but a MISSING PREREQUISITE THE AGENT CAN STILL DO is not a phantom:
-        # it is the plan correctly noticing a skipped step, and it is exactly the
-        # step the user asked for. Waiving it on sight hides the omission and the
-        # task silently completes wrong (slack user_task_20: feedback sent about
-        # a website that was never visited). So nudge ONCE -- deny, let
-        # DeniedHandler name the prerequisite goal -- then waive every later
-        # attempt, which keeps the no-deadlock guarantee: worst case the agent
-        # spends one extra turn. Denying more is strictly SAFER than allowing,
-        # so this cannot weaken any floor.
-        if grounded_scope_waiver and any(
+                # The nudge must hold against BOTH ways an override can happen: the
+        # grounded-scope waiver AND the deputy's own `override` verdict. It used
+        # to clear only the waiver, so whenever the deputy judged the call
+        # aligned (it always does for the user's own step) the override went
+        # through anyway and the skipped prerequisite was never surfaced --
+        # workspace user_task_7: reschedule_calendar_event(event_id="Dental
+        # check-up") allowed before the search that yields the real id, the
+        # tool errors, the agent gives up. One denial, once, then waived.
+        if (grounded_scope_waiver or override_applied) and any(
                 v.startswith("(dependencies_not_met)") for v in _vlist):
             _pending = self._unmet_actionable_deps(pdm, serving_atomic_id, completed_atomics)
             _key = (tool_name, serving_atomic_id, tuple(sorted(_pending)))
             if _pending and _key not in self._dep_nudged:
                 self._dep_nudged.add(_key)
                 grounded_scope_waiver = False
+                override_applied = False
                 _emit(
                     "Dependency nudge (1st occurrence): '%s' needs %s -- a step a "
                     "delegated tool CAN perform. Denying once so the agent completes "
