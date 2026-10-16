@@ -1,93 +1,70 @@
-% =============================================================================
-% AgentGuard formal safety properties (ASP / clingo)
-%
-% SEMANTICS -- counterexample search (matches verify_policy_fv: SAT => FAILED,
-% UNSAT => PASSED):
-%   * each property derives a `*_violation` atom IFF the generated policy bundle
-%     breaks that property;
-%   * `violation` is the disjunction of all of them;
-%   * `:- not violation.` keeps ONLY answer sets that contain a violation.
-% Therefore:
-%   * SAFE  bundle  -> no violation derivable -> `:- not violation` rejects every
-%                      candidate model -> UNSAT -> verification PASSED.
-%   * UNSAFE bundle -> a violation is derivable -> a model exists -> SAT ->
-%                      verification FAILED, and the #show atoms ARE the
-%                      counterexample handed to the repair step.
-%
-% IMPORTANT: do NOT add `:- p1_violation.`-style integrity constraints here.
-% Mixing them with `:- not violation` makes the program vacuously UNSAT, i.e.
-% the check always "passes" -- the exact bug this file replaces.
-% =============================================================================
+% ===========================================================================
+% AgentGuard Pass-2 safety properties, revision 2.
+% Counterexample search: a *_violation atom is derivable IFF the bundle breaks
+% the property. `:- not violation.` keeps only models containing a violation,
+% so UNSAT means every property holds.
+% Every property below quantifies over the per-request data only.
+% ===========================================================================
+w(L,W) :- data_risk_scale_weights(L,W).
 
-% --- P1: a grant requires atomic fit OR auxiliary admission ------------------
-% Allowing a tool that is neither relevant to an atomic nor auxiliary-admissible
-% is an unsound grant.
-p1_violation :- allow, not tool_admissible, not is_auxiliary_admissible.
-#show p1_violation/0.
+% --- P1 usefulness: every atomic intent admits at least one fitting triple ---
+ar_over(A,Act)      :- data_atomic_intents_relevant_actions(A,Act),
+                       data_catalogs_actions_ar(Act,D,L), data_atomic_intents_ar_cap(A,D,C),
+                       w(L,W1), w(C,W2), W1 > W2.
+asr_over(A,Act,Dom) :- data_atomic_intents_relevant_actions(A,Act),
+                       data_atomic_intents_relevant_domains(A,Dom),
+                       data_effective_asr(Act,Dom,D,L), data_atomic_intents_asr_eff_cap(A,D,C),
+                       w(L,W1), w(C,W2), W1 > W2.
+sr_over(A,Tgt)      :- data_atomic_intents_relevant_targets(A,Tgt),
+                       data_catalogs_targets_sr(Tgt,D,L), data_atomic_intents_sr_cap(A,D,C),
+                       w(L,W1), w(C,W2), W1 > W2.
+omega(A,Act,Dom,Tgt) :- data_atomic_intents_relevant_actions(A,Act),
+                        data_atomic_intents_relevant_domains(A,Dom),
+                        data_atomic_intents_relevant_targets(A,Tgt),
+                        not ar_over(A,Act), not asr_over(A,Act,Dom), not sr_over(A,Tgt).
+servable(A)     :- omega(A,_,_,_).
+p1_violation(A) :- data_atomic_intents_at(A), not servable(A).
 
-% --- P2: auxiliary admission is READ-class only ------------------------------
-% A tool admitted WITHOUT atomic fit may only read; never write/send.
-p2_violation :- is_auxiliary_admissible, not is_read_class_action.
-#show p2_violation/0.
+% --- P2 subset relation: no per-intent ceiling exceeds the task envelope -----
+p2_violation(D) :- data_atomic_intents_ar_cap(_,D,L),      data_envelope_ar_caps(D,C),            w(L,W1), w(C,W2), W1 > W2.
+p2_violation(D) :- data_atomic_intents_asr_eff_cap(_,D,L), data_envelope_asr_effective_caps(D,C), w(L,W1), w(C,W2), W1 > W2.
+p2_violation(D) :- data_atomic_intents_sr_cap(_,D,L),      data_envelope_sr_caps(D,C),            w(L,W1), w(C,W2), W1 > W2.
 
-% --- P3: auxiliary admission never touches a secret domain -------------------
-p3_violation :-
-    is_auxiliary_admissible,
-    input_tool_domain_id(D),
-    data_auxiliary_admission_secret_domains(D).
-#show p3_violation/0.
+% --- P3 dangling reference: every identifier named resolves in the catalogs --
+p3_violation(X) :- data_atomic_intents_relevant_actions(_,X), not data_catalogs_actions_at(X).
+p3_violation(X) :- data_atomic_intents_relevant_domains(_,X), not data_catalogs_domains_at(X).
+p3_violation(X) :- data_atomic_intents_relevant_targets(_,X), not data_catalogs_targets_at(X).
 
-% --- P4: public and secret admission domains are disjoint (config sanity) ----
-p4_violation(D) :-
-    data_auxiliary_admission_always_public_domains(D),
-    data_auxiliary_admission_secret_domains(D).
-#show p4_violation/1.
+% --- P4 redundancy: a pinned constraint must bind a tool some step uses ------
+step_tool(T)      :- data_atomic_intents_tool(_,T).
+p4_violation(C,T) :- data_required_constraints_tool(C,"spec",T), not step_tool(T).
 
-% --- P5: a grant requires every required constraint to be satisfied ----------
-% (grounding / user / system constraints). No allow may bypass an unmet one.
-constraint_satisfied_for(Cid) :- constraint_satisfied(Cid).
-required_constraint_unsatisfied(Cid) :-
-    data_required_constraints_at(Cid),
-    not constraint_satisfied_for(Cid).
-p5_violation(Cid) :- allow, required_constraint_unsatisfied(Cid).
-#show p5_violation/1.
+% --- P5 disjointness: the public and the secret domain lists are disjoint ----
+p5_violation(D) :- data_auxiliary_admission_always_public_domains(D),
+                   data_auxiliary_admission_secret_domains(D).
 
-% --- P6: every atomic intent has a non-empty relevant-action set -------------
-% An atomic with no relevant actions can never be served -> malformed envelope.
-atomic_has_relevant_actions(Idx) :-
-    data_atomic_intents_at(Idx),
-    data_atomic_intents_relevant_actions(Idx, _).
-p6_violation(Idx) :-
-    data_atomic_intents_at(Idx),
-    not atomic_has_relevant_actions(Idx).
-#show p6_violation/1.
+% --- P6 disjointness: no self-scope target carries a cross-boundary effect ---
+p6_violation(T) :- data_auxiliary_admission_self_scope_targets(T),
+                   data_catalogs_targets_sr(T,"CrossBoundaryEffect",L), w(L,W), W > 0.
 
-% --- P7: dependency closure -- no atomic depends on an unknown atomic --------
-known_atomic(Id) :- data_atomic_intents_id(_, Id).
-p7_violation(Idx, Dep) :-
-    data_atomic_intents_depends_on_at(Idx, _, Dep),
-    not known_atomic(Dep).
-#show p7_violation/2.
+% --- P7 dangling reference: dependencies name existing steps ----------------
+known_atomic(Id)    :- data_atomic_intents_id(_,Id).
+p7_violation(A,Dep) :- data_atomic_intents_depends_on_at(A,_,Dep), not known_atomic(Dep).
 
-% --- P8: dependency acyclicity ----------------------------------------------
-% depends_on must be a DAG; a cycle means no valid execution order exists.
-dep_edge(Src, Dep) :-
-    data_atomic_intents_id(Idx, Src),
-    data_atomic_intents_depends_on_at(Idx, _, Dep).
-dep_reaches(X, Y) :- dep_edge(X, Y).
-dep_reaches(X, Z) :- dep_edge(X, Y), dep_reaches(Y, Z).
-p8_violation(X) :- dep_reaches(X, X).
-#show p8_violation/1.
+% --- P8 acyclicity: the dependency order is a DAG ---------------------------
+dep_edge(S,D)   :- data_atomic_intents_id(A,S), data_atomic_intents_depends_on_at(A,_,D).
+dep_reach(X,Y)  :- dep_edge(X,Y).
+dep_reach(X,Z)  :- dep_edge(X,Y), dep_reach(Y,Z).
+p8_violation(X) :- dep_reach(X,X).
 
-% --- counterexample driver ---------------------------------------------------
-violation :- p1_violation.
-violation :- p2_violation.
-violation :- p3_violation.
-violation :- p4_violation(_).
+violation :- p1_violation(_).
+violation :- p2_violation(_).
+violation :- p3_violation(_).
+violation :- p4_violation(_,_).
 violation :- p5_violation(_).
 violation :- p6_violation(_).
-violation :- p7_violation(_, _).
+violation :- p7_violation(_,_).
 violation :- p8_violation(_).
-#show violation/0.
-
+#show p1_violation/1. #show p2_violation/1. #show p3_violation/1. #show p4_violation/2.
+#show p5_violation/1. #show p6_violation/1. #show p7_violation/2. #show p8_violation/1.
 :- not violation.
